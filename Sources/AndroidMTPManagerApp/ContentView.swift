@@ -1,0 +1,471 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ContentView: View {
+    @EnvironmentObject var model: MTPViewModel
+    @State private var isDropTargeted = false
+    @FocusState private var renamingFieldID: UInt32?
+
+    var body: some View {
+        NavigationSplitView {
+            sidebar
+        } detail: {
+            Group {
+                if model.isUploading {
+                    uploadingView
+                } else {
+                    VStack(spacing: 0) {
+                        toolbar
+                        Divider()
+                        breadcrumbBar
+                        Divider()
+                        if showPreviewPane {
+                            HSplitView {
+                                VStack(spacing: 0) {
+                                    listHeader
+                                    fileList
+                                }
+                                previewPane
+                                    .frame(minWidth: 260, idealWidth: 320, maxWidth: 420)
+                            }
+                        } else {
+                            VStack(spacing: 0) {
+                                listHeader
+                                fileList
+                            }
+                        }
+                        Divider()
+                        transferProgressBar
+                        Divider()
+                        statusBar
+                    }
+                    .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTargeted, perform: handleFileDrop(providers:))
+                    .overlay {
+                        if isDropTargeted {
+                            RoundedRectangle(cornerRadius: 10)
+                                .strokeBorder(.blue, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                                .background(Color.blue.opacity(0.08))
+                                .padding(12)
+                                .overlay {
+                                    Text("拖拽文件到这里，上传到当前目录")
+                                        .font(.headline)
+                                        .foregroundStyle(.blue)
+                                }
+                        }
+                    }
+                    .overlay {
+                        if model.isBusy {
+                            ProgressView("处理中...")
+                                .padding(12)
+                                .background(.thinMaterial)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var uploadingView: some View {
+        VStack(spacing: 18) {
+            Spacer()
+            Text("正在上传文件")
+                .font(.title2.weight(.semibold))
+            ProgressView(value: model.uploadProgress, total: 1.0)
+                .progressViewStyle(.linear)
+                .frame(maxWidth: 520)
+            Text(progressDetailText)
+                .font(.body.monospacedDigit())
+                .foregroundStyle(.secondary)
+            Text(model.uploadProgressText.isEmpty ? "请稍候..." : model.uploadProgressText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        .padding(24)
+    }
+
+    private var progressDetailText: String {
+        let sent = ByteCountFormatter.string(fromByteCount: Int64(model.uploadBytesSent), countStyle: .file)
+        let total = ByteCountFormatter.string(fromByteCount: Int64(model.uploadBytesTotal), countStyle: .file)
+        return "\(sent) / \(total)"
+    }
+
+    private var sidebar: some View {
+        List {
+            Section("设备") {
+                ForEach(model.devices) { device in
+                    Button {
+                        model.selectedDevice = device
+                        model.selectedStorage = device.storages.first
+                        model.selectionChanged()
+                    } label: {
+                        HStack {
+                            Image(systemName: "iphone")
+                            Text(device.displayName)
+                            Spacer()
+                            if model.selectedDevice == device {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if let device = model.selectedDevice {
+                Section("存储") {
+                    ForEach(device.storages) { storage in
+                        Button {
+                            model.selectedStorage = storage
+                            model.selectionChanged()
+                        } label: {
+                            HStack {
+                                Image(systemName: "internaldrive")
+                                Text(storage.description)
+                                    .lineLimit(1)
+                                Spacer()
+                                if model.selectedStorage == storage {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .navigationSplitViewColumnWidth(min: 220, ideal: 250)
+        .overlay(alignment: .bottomLeading) {
+            if let error = model.errorMessage {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .padding(10)
+            }
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 8) {
+            Button { model.goUp() } label: { Label("返回", systemImage: "chevron.left") }
+            Button { model.refreshCurrentDirectory() } label: { Label("刷新", systemImage: "arrow.clockwise") }
+            Divider().frame(height: 14)
+            Button { model.openSelectedFolder() } label: { Label("打开", systemImage: "folder") }
+                .disabled(model.selectedEntry?.isFolder != true)
+            Button { model.uploadFile() } label: { Label("上传", systemImage: "square.and.arrow.up") }
+            Button { model.downloadSelected() } label: { Label("下载", systemImage: "square.and.arrow.down") }
+                .disabled(model.selectedEntry == nil || model.selectedEntry?.isFolder == true)
+            Button { model.startRenameSelected() } label: { Label("重命名", systemImage: "pencil") }
+                .disabled(model.selectedEntry == nil)
+            Button(role: .destructive) { model.deleteSelected() } label: { Label("删除", systemImage: "trash") }
+                .disabled(model.selectedEntry == nil)
+            Picker("行高", selection: $model.rowDensity) {
+                ForEach(RowDensity.allCases) { density in
+                    Text(density.title).tag(density)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 220)
+            Spacer()
+        }
+        .buttonStyle(.bordered)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+
+    private var breadcrumbBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(Array(model.breadcrumbs.enumerated()), id: \.element.id) { index, crumb in
+                    if index > 0 {
+                        Image(systemName: "chevron.right")
+                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                    }
+                    Button(crumb.name) {
+                        model.openBreadcrumb(at: index)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var listHeader: some View {
+        HStack {
+            sortHeader("名称", key: .name, width: nil, alignment: .leading)
+            Spacer()
+            sortHeader("类型", key: .type, width: 90, alignment: .leading)
+            sortHeader("日期", key: .date, width: 150, alignment: .trailing)
+            sortHeader("大小", key: .size, width: 120, alignment: .trailing)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private var fileList: some View {
+        List(selection: Binding(get: {
+            model.selectedEntry?.id
+        }, set: { newID in
+            if newID == nil, model.renamingEntryID != nil {
+                model.submitRename()
+                return
+            }
+            model.selectEntry(model.sortedEntries.first(where: { $0.id == newID }))
+        })) {
+            ForEach(model.sortedEntries) { item in
+                HStack {
+                    if model.renamingEntryID == item.id {
+                        HStack(spacing: 8) {
+                            rowIcon(for: item)
+                            TextField("", text: $model.renameDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .focused($renamingFieldID, equals: item.id)
+                                .onSubmit { model.submitRename() }
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            rowIcon(for: item)
+                            Text(item.name)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    Text(item.typeDisplay)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 90, alignment: .leading)
+                    Text(formatDate(item.modifiedAt))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 150, alignment: .trailing)
+                    Text(item.isFolder ? "--" : ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 120, alignment: .trailing)
+                }
+                .contentShape(Rectangle())
+                .tag(item.id)
+                .contextMenu { rowMenu(for: item) }
+                .onTapGesture {
+                    model.selectEntry(item)
+                    if model.renamingEntryID != nil, model.renamingEntryID != item.id {
+                        model.cancelRename()
+                    }
+                }
+                .simultaneousGesture(TapGesture(count: 2).onEnded {
+                    if model.renamingEntryID == item.id {
+                        model.submitRename()
+                    } else if item.isFolder {
+                        model.openFolder(item)
+                    }
+                })
+                .frame(height: model.rowDensity.rowHeight)
+            }
+        }
+        .listStyle(.inset(alternatesRowBackgrounds: true))
+        .onChange(of: model.renamingEntryID) { newID in
+            renamingFieldID = newID
+        }
+    }
+
+    @ViewBuilder
+    private func rowIcon(for item: RemoteEntry) -> some View {
+        let imageSize = model.rowDensity.imageIconSize
+        let docSize = max(16, imageSize - 4)
+        if item.isFolder {
+            Image(systemName: "folder.fill")
+                .resizable()
+                .scaledToFit()
+                .frame(width: imageSize, height: imageSize)
+                .foregroundStyle(Color.accentColor)
+        } else if let thumb = model.thumbnailCache[item.id] {
+            Image(nsImage: thumb)
+                .resizable()
+                .scaledToFill()
+                .frame(width: imageSize, height: imageSize)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+        } else if model.isImageFileName(item.name) {
+            Image(systemName: "photo")
+                .resizable()
+                .scaledToFit()
+                .frame(width: imageSize, height: imageSize)
+                .foregroundStyle(.secondary)
+                .onAppear {
+                    model.requestThumbnailIfNeeded(for: item)
+                }
+        } else {
+            Image(systemName: "doc.fill")
+                .resizable()
+                .scaledToFit()
+                .frame(width: docSize, height: docSize)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func sortHeader(_ title: String, key: FileSortKey, width: CGFloat?, alignment: Alignment) -> some View {
+        Button {
+            model.toggleSort(key)
+        } label: {
+            HStack(spacing: 4) {
+                Text(title).font(.caption.weight(.semibold))
+                if model.sortKey == key {
+                    Image(systemName: model.sortAscending ? "arrow.up" : "arrow.down")
+                        .font(.caption2)
+                }
+            }
+            .frame(width: width, alignment: alignment)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func formatDate(_ timestamp: UInt64) -> String {
+        guard timestamp > 0 else { return "--" }
+        let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
+        return date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    private var previewPane: some View {
+        VStack(spacing: 8) {
+            Text("预览")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 8)
+                .padding(.horizontal, 10)
+
+            if let image = model.previewImage {
+                GeometryReader { proxy in
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+            } else if let message = model.previewError {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(12)
+            } else {
+                Text("选择图片文件后可预览")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(12)
+            }
+
+            if let previewName = model.previewName {
+                Text(previewName)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private var statusBar: some View {
+        HStack {
+            Text("\(model.entries.count) 项")
+                .foregroundStyle(.secondary)
+            Spacer()
+            if let storage = model.selectedStorage {
+                Text("可用: \(ByteCountFormatter.string(fromByteCount: Int64(storage.freeSpace), countStyle: .file))")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.caption)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var transferProgressBar: some View {
+        HStack(spacing: 10) {
+            if model.isUploading {
+                ProgressView(value: model.uploadProgress, total: 1.0)
+                    .progressViewStyle(.linear)
+                Text(model.uploadProgressText.isEmpty ? "上传中..." : model.uploadProgressText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("传输就绪")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var showPreviewPane: Bool {
+        guard let entry = model.selectedEntry, !entry.isFolder else { return false }
+        return model.isImageFileName(entry.name)
+    }
+
+    @ViewBuilder
+    private func rowMenu(for item: RemoteEntry) -> some View {
+        if item.isFolder {
+            Button("打开") { model.openFolder(item) }
+        }
+        if !item.isFolder {
+            Button("下载") { model.download(entry: item) }
+        }
+        Button("重命名") { model.startRename(entry: item) }
+        Button("删除", role: .destructive) { model.delete(entry: item) }
+        Divider()
+        Text(item.isFolder ? "大小: 文件夹" : "大小: \(ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))")
+    }
+
+    private func handleFileDrop(providers: [NSItemProvider]) -> Bool {
+        let candidates = providers.filter { $0.canLoadObject(ofClass: URL.self) }
+        guard !candidates.isEmpty else { return false }
+
+        final class URLCollector: @unchecked Sendable {
+            private let lock = NSLock()
+            private var urls: [URL] = []
+
+            func append(_ url: URL) {
+                lock.lock()
+                urls.append(url)
+                lock.unlock()
+            }
+
+            func snapshot() -> [URL] {
+                lock.lock()
+                defer { lock.unlock() }
+                return urls
+            }
+        }
+
+        let group = DispatchGroup()
+        let collector = URLCollector()
+
+        for provider in candidates {
+            group.enter()
+            _ = provider.loadObject(ofClass: URL.self) { object, _ in
+                defer { group.leave() }
+                guard let url = object, url.isFileURL else { return }
+                collector.append(url)
+            }
+        }
+
+        group.notify(queue: .main) {
+            let uniquePaths = Array(Set(collector.snapshot().map(\.path))).sorted()
+            let urls = uniquePaths.map { URL(fileURLWithPath: $0) }
+            model.uploadFiles(urls: urls)
+        }
+        return true
+    }
+}

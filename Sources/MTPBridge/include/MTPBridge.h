@@ -1,0 +1,19 @@
+#ifndef MTP_BRIDGE_H
+#define MTP_BRIDGE_H
+
+#include <stdint.h>
+
+int mtp_list_devices(char **json_out, char **error_out);
+int mtp_list_entries(int device_index, uint32_t storage_id, uint32_t parent_id, char **json_out, char **error_out);
+int mtp_download_file(int device_index, uint32_t object_id, const char *local_path, char **error_out);
+int mtp_upload_file(int device_index, uint32_t storage_id, uint32_t parent_id, const char *local_path, const char *remote_name, char **error_out);
+int mtp_delete_object(int device_index, uint32_t object_id, char **error_out);
+int mtp_rename_object(int device_index, uint32_t object_id, const char *new_name, char **error_out);
+void mtp_reset_session(void);
+void mtp_upload_progress_begin(uint64_t total_bytes);
+void mtp_upload_progress_set_uploaded(uint64_t uploaded_bytes);
+void mtp_upload_progress_end(void);
+int mtp_upload_progress_get(uint64_t *uploaded_out, uint64_t *total_out, int *active_out);
+void mtp_free_string(char *value);
+
+#endif

@@ -1,0 +1,647 @@
+import AppKit
+import Darwin
+import Foundation
+import MTPBridge
+
+struct StorageInfo: Codable, Identifiable, Hashable {
+    let id: UInt32
+    let description: String
+    let freeSpace: UInt64
+    let maxCapacity: UInt64
+}
+
+struct DeviceInfo: Codable, Identifiable, Hashable {
+    let index: Int
+    let name: String
+    let storages: [StorageInfo]
+
+    var id: Int { index }
+    var displayName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Android Device \(index + 1)" : trimmed
+    }
+}
+
+struct RemoteEntry: Codable, Identifiable, Hashable {
+    let id: UInt32
+    let parentId: UInt32
+    let storageId: UInt32
+    let name: String
+    let fileType: String
+    let modifiedAt: UInt64
+    let size: UInt64
+    let isFolder: Bool
+
+    var typeDisplay: String {
+        if isFolder { return "文件夹" }
+        let ext = URL(fileURLWithPath: name).pathExtension
+        if !ext.isEmpty { return ext.uppercased() }
+        return fileType
+    }
+}
+
+struct Breadcrumb: Identifiable, Hashable {
+    let id: UInt32
+    let name: String
+}
+
+enum FileSortKey: String {
+    case name
+    case type
+    case date
+    case size
+}
+
+enum RowDensity: String, CaseIterable, Identifiable {
+    case compact
+    case normal
+    case large
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .compact: return "紧凑"
+        case .normal: return "标准"
+        case .large: return "宽松"
+        }
+    }
+    var rowHeight: CGFloat {
+        switch self {
+        case .compact: return 34
+        case .normal: return 52
+        case .large: return 72
+        }
+    }
+    var imageIconSize: CGFloat {
+        switch self {
+        case .compact: return 20
+        case .normal: return 32
+        case .large: return 44
+        }
+    }
+}
+
+@MainActor
+final class MTPViewModel: ObservableObject {
+    private let rootObjectID: UInt32 = 0xFFFF_FFFF
+    private let mtpQueue = DispatchQueue(label: "net.gsion.mtp.serial")
+
+    @Published var devices: [DeviceInfo] = []
+    @Published var selectedDevice: DeviceInfo?
+    @Published var selectedStorage: StorageInfo?
+    @Published var currentParentId: UInt32 = 0xFFFF_FFFF
+    @Published var entries: [RemoteEntry] = []
+    @Published var selectedEntry: RemoteEntry?
+    @Published var errorMessage: String?
+    @Published var isBusy = false
+    @Published var breadcrumbs: [Breadcrumb] = [Breadcrumb(id: 0xFFFF_FFFF, name: "根目录")]
+    @Published var renamingEntryID: UInt32?
+    @Published var renameDraft: String = ""
+    @Published var previewImage: NSImage?
+    @Published var previewError: String?
+    @Published var previewName: String?
+    @Published var sortKey: FileSortKey = .name
+    @Published var sortAscending = true
+    @Published var rowDensity: RowDensity = .normal
+    @Published var thumbnailCache: [UInt32: NSImage] = [:]
+    @Published var isUploading = false
+    @Published var uploadProgress: Double = 0
+    @Published var uploadProgressText: String = ""
+    @Published var uploadBytesSent: UInt64 = 0
+    @Published var uploadBytesTotal: UInt64 = 0
+
+    private var navigationStack: [UInt32] = [0xFFFF_FFFF]
+    private var previewRequestID: UInt64 = 0
+    private var previewTempURL: URL?
+    private var thumbnailLoading: Set<UInt32> = []
+
+    func refreshDevices() {
+        runBusy {
+            mtp_reset_session()
+            let raw = try callJSON { jsonOut, errOut in
+                mtp_list_devices(jsonOut, errOut)
+            }
+
+            let decoded = try JSONDecoder().decode([DeviceInfo].self, from: Data(raw.utf8))
+            if decoded.isEmpty {
+                devices = []
+                entries = []
+                selectedDevice = nil
+                selectedStorage = nil
+                return
+            }
+
+            devices = decoded
+
+            if selectedDevice == nil || !decoded.contains(selectedDevice!) {
+                selectedDevice = decoded.first
+            }
+
+            if let selectedDevice {
+                if selectedStorage == nil || !selectedDevice.storages.contains(selectedStorage!) {
+                    selectedStorage = selectedDevice.storages.first
+                }
+            }
+
+            self.navigationStack = [self.rootObjectID]
+            self.breadcrumbs = [Breadcrumb(id: self.rootObjectID, name: "根目录")]
+            self.currentParentId = self.rootObjectID
+            try refreshEntries()
+        }
+    }
+
+    func refreshCurrentDirectory() {
+        runBusy {
+            try refreshEntries()
+        }
+    }
+
+    func refreshEntries() throws {
+        guard let device = selectedDevice, let storage = selectedStorage else {
+            entries = []
+            return
+        }
+
+        let raw = try callJSON { jsonOut, errOut in
+            mtp_list_entries(Int32(device.index), storage.id, currentParentId, jsonOut, errOut)
+        }
+
+        var decoded = try JSONDecoder().decode([RemoteEntry].self, from: Data(raw.utf8))
+        decoded.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        entries = decoded
+        thumbnailCache = [:]
+        thumbnailLoading = []
+        selectEntry(nil)
+        cancelRename()
+    }
+
+    var sortedEntries: [RemoteEntry] {
+        let ascending = sortAscending
+        return entries.sorted { lhs, rhs in
+            let cmp: ComparisonResult
+            switch sortKey {
+            case .name:
+                cmp = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+            case .type:
+                cmp = lhs.typeDisplay.localizedCaseInsensitiveCompare(rhs.typeDisplay)
+            case .date:
+                if lhs.modifiedAt == rhs.modifiedAt {
+                    cmp = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+                } else {
+                    cmp = lhs.modifiedAt < rhs.modifiedAt ? .orderedAscending : .orderedDescending
+                }
+            case .size:
+                if lhs.size == rhs.size {
+                    cmp = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+                } else {
+                    cmp = lhs.size < rhs.size ? .orderedAscending : .orderedDescending
+                }
+            }
+            return ascending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+        }
+    }
+
+    func toggleSort(_ key: FileSortKey) {
+        if sortKey == key {
+            sortAscending.toggle()
+        } else {
+            sortKey = key
+            sortAscending = true
+        }
+    }
+
+    func openSelectedFolder() {
+        guard let selectedEntry, selectedEntry.isFolder else { return }
+        openFolder(selectedEntry)
+    }
+
+    func openFolder(_ entry: RemoteEntry) {
+        guard entry.isFolder else { return }
+        if let device = selectedDevice,
+           let matchedStorage = device.storages.first(where: { $0.id == entry.storageId }),
+           matchedStorage.id != selectedStorage?.id {
+            selectedStorage = matchedStorage
+        }
+        navigationStack.append(entry.id)
+        breadcrumbs.append(Breadcrumb(id: entry.id, name: entry.name))
+        currentParentId = entry.id
+        runBusy {
+            try refreshEntries()
+        }
+    }
+
+    func selectionChanged() {
+        navigationStack = [rootObjectID]
+        breadcrumbs = [Breadcrumb(id: rootObjectID, name: "根目录")]
+        currentParentId = rootObjectID
+        runBusy {
+            try refreshEntries()
+        }
+    }
+
+    func goUp() {
+        if navigationStack.count <= 1 {
+            return
+        }
+        navigationStack.removeLast()
+        if breadcrumbs.count > 1 {
+            breadcrumbs.removeLast()
+        }
+        currentParentId = navigationStack.last ?? rootObjectID
+        runBusy { try refreshEntries() }
+    }
+
+    func openBreadcrumb(at index: Int) {
+        guard index >= 0, index < breadcrumbs.count else { return }
+        navigationStack = Array(navigationStack.prefix(index + 1))
+        breadcrumbs = Array(breadcrumbs.prefix(index + 1))
+        currentParentId = navigationStack.last ?? rootObjectID
+        runBusy { try refreshEntries() }
+    }
+
+    func deleteSelected() {
+        guard let device = selectedDevice, let selectedEntry else { return }
+        delete(entry: selectedEntry, on: device)
+    }
+
+    func delete(entry: RemoteEntry) {
+        guard let device = selectedDevice else { return }
+        delete(entry: entry, on: device)
+    }
+
+    private func delete(entry: RemoteEntry, on device: DeviceInfo) {
+        selectEntry(entry)
+
+        let alert = NSAlert()
+        alert.messageText = "确认删除?"
+        alert.informativeText = "将删除 \(entry.name)"
+        if let icon = NSImage(
+            systemSymbolName: entry.isFolder ? "folder.fill" : "doc.fill",
+            accessibilityDescription: nil
+        ) {
+            alert.icon = icon
+        }
+        alert.addButton(withTitle: "删除")
+        alert.addButton(withTitle: "取消")
+        if alert.runModal() != .alertFirstButtonReturn { return }
+
+        runBusy {
+            try callNoResult { errOut in
+                mtp_delete_object(Int32(device.index), entry.id, errOut)
+            }
+            try refreshEntries()
+        }
+    }
+
+    func startRenameSelected() {
+        guard let selectedEntry else { return }
+        startRename(entry: selectedEntry)
+    }
+
+    func startRename(entry: RemoteEntry) {
+        selectEntry(entry)
+        renamingEntryID = entry.id
+        renameDraft = entry.name
+    }
+
+    func cancelRename() {
+        renamingEntryID = nil
+        renameDraft = ""
+    }
+
+    func submitRename() {
+        guard
+            let device = selectedDevice,
+            let entryID = renamingEntryID,
+            let entry = entries.first(where: { $0.id == entryID })
+        else {
+            cancelRename()
+            return
+        }
+
+        let newName = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if newName.isEmpty { return }
+        if newName == entry.name {
+            cancelRename()
+            return
+        }
+        cancelRename()
+
+        runBusy {
+            try callNoResult { errOut in
+                mtp_rename_object(Int32(device.index), entry.id, newName, errOut)
+            }
+            try refreshEntries()
+        }
+    }
+
+    func uploadFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if panel.runModal() != .OK || panel.url == nil { return }
+        uploadFiles(urls: [panel.url!])
+    }
+
+    func uploadFiles(urls: [URL]) {
+        guard let device = selectedDevice, let storage = selectedStorage else { return }
+        let filtered = urls.filter { $0.isFileURL }
+        guard !filtered.isEmpty else { return }
+        if isUploading { return }
+
+        let deviceIndex = Int32(device.index)
+        let storageID = storage.id
+        let parentId = currentParentId
+        let queue = mtpQueue
+        let files = filtered
+
+        var totalBytes: UInt64 = 0
+        for url in files {
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+               let size = attrs[.size] as? NSNumber {
+                totalBytes += size.uint64Value
+            }
+        }
+        if totalBytes == 0 { totalBytes = UInt64(files.count) }
+
+        isUploading = true
+        uploadProgress = 0
+        uploadProgressText = "准备上传..."
+        uploadBytesSent = 0
+        uploadBytesTotal = totalBytes
+        mtp_upload_progress_begin(totalBytes)
+        startUploadProgressPolling()
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var doneBytes: UInt64 = 0
+
+            for (index, localURL) in files.enumerated() {
+                var fileBytes: UInt64 = 1
+                if let attrs = try? FileManager.default.attributesOfItem(atPath: localURL.path),
+                   let size = attrs[.size] as? NSNumber {
+                    fileBytes = max(1, size.uint64Value)
+                }
+
+                mtp_upload_progress_set_uploaded(doneBytes)
+                var errOut: UnsafeMutablePointer<CChar>?
+                let code: Int32 = queue.sync {
+                    localURL.path.withCString { localPath in
+                        localURL.lastPathComponent.withCString { remoteName in
+                            mtp_upload_file(deviceIndex, storageID, parentId, localPath, remoteName, &errOut)
+                        }
+                    }
+                }
+
+                let errorMessage = errOut.map { String(cString: $0) }
+                if let errOut { mtp_free_string(errOut) }
+
+                if code != 0 {
+                    mtp_upload_progress_end()
+                    Task { @MainActor [weak self] in
+                        self?.isUploading = false
+                        self?.uploadProgress = 0
+                        self?.uploadProgressText = ""
+                        self?.errorMessage = errorMessage ?? "上传失败：\(localURL.lastPathComponent)"
+                    }
+                    return
+                }
+
+                doneBytes += fileBytes
+                mtp_upload_progress_set_uploaded(doneBytes)
+                Task { @MainActor [weak self] in
+                    self?.uploadProgressText = "上传中 \(index + 1)/\(files.count)"
+                }
+            }
+
+            mtp_upload_progress_end()
+            Task { @MainActor [weak self] in
+                self?.isUploading = false
+                self?.uploadProgress = 1
+                self?.uploadProgressText = ""
+                self?.refreshCurrentDirectory()
+            }
+        }
+    }
+
+    func downloadSelected() {
+        guard let device = selectedDevice, let selectedEntry, !selectedEntry.isFolder else { return }
+        download(entry: selectedEntry, on: device)
+    }
+
+    func download(entry: RemoteEntry) {
+        guard let device = selectedDevice, !entry.isFolder else { return }
+        download(entry: entry, on: device)
+    }
+
+    private func download(entry: RemoteEntry, on device: DeviceInfo) {
+        guard !entry.isFolder else { return }
+
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = entry.name
+        if panel.runModal() != .OK || panel.url == nil { return }
+        let destination = panel.url!
+
+        runBusy {
+            try destination.path.withCString { path in
+                try callNoResult { errOut in
+                    mtp_download_file(Int32(device.index), entry.id, path, errOut)
+                }
+            }
+        }
+    }
+
+    private func runBusy(_ work: () throws -> Void) {
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+
+        do {
+            try work()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func startUploadProgressPolling() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            while true {
+                var sent: UInt64 = 0
+                var total: UInt64 = 0
+                var active: Int32 = 0
+                _ = mtp_upload_progress_get(&sent, &total, &active)
+
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.uploadBytesSent = sent
+                    self.uploadBytesTotal = total
+                    if total > 0 {
+                        self.uploadProgress = min(1.0, Double(sent) / Double(total))
+                    } else {
+                        self.uploadProgress = 0
+                    }
+                }
+
+                if active == 0 { break }
+                usleep(120_000)
+            }
+        }
+    }
+
+    func selectEntry(_ entry: RemoteEntry?) {
+        selectedEntry = entry
+        updatePreview(for: entry)
+    }
+
+    private func updatePreview(for entry: RemoteEntry?) {
+        previewRequestID &+= 1
+        let requestID = previewRequestID
+
+        previewError = nil
+        previewName = entry?.name
+
+        guard
+            let entry,
+            !entry.isFolder,
+            isPreviewableImage(name: entry.name),
+            let device = selectedDevice
+        else {
+            previewImage = nil
+            cleanupPreviewTempFile()
+            return
+        }
+
+        previewImage = nil
+        let deviceIndex = Int32(device.index)
+        let objectID = entry.id
+        let ext = URL(fileURLWithPath: entry.name).pathExtension
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mtp-preview-\(UUID().uuidString).\(ext.isEmpty ? "img" : ext)")
+
+        Task.detached(priority: .userInitiated) {
+            var errOut: UnsafeMutablePointer<CChar>?
+            let code: Int32 = self.mtpQueue.sync {
+                tempURL.path.withCString { path in
+                    mtp_download_file(deviceIndex, objectID, path, &errOut)
+                }
+            }
+            let errorMessage: String? = errOut.map { String(cString: $0) }
+            if let errOut { mtp_free_string(errOut) }
+
+            await MainActor.run {
+                guard requestID == self.previewRequestID else {
+                    try? FileManager.default.removeItem(at: tempURL)
+                    return
+                }
+                if code != 0 {
+                    self.previewImage = nil
+                    self.previewError = errorMessage ?? "图片预览加载失败"
+                    try? FileManager.default.removeItem(at: tempURL)
+                    return
+                }
+
+                if let image = NSImage(contentsOf: tempURL) {
+                    self.cleanupPreviewTempFile()
+                    self.previewTempURL = tempURL
+                    self.previewImage = image
+                } else {
+                    self.previewImage = nil
+                    self.previewError = "无法解析图片内容"
+                    try? FileManager.default.removeItem(at: tempURL)
+                }
+            }
+        }
+    }
+
+    private func isPreviewableImage(name: String) -> Bool {
+        let ext = URL(fileURLWithPath: name).pathExtension.lowercased()
+        return ["png", "jpg", "jpeg", "gif", "bmp", "tiff", "heic", "webp"].contains(ext)
+    }
+
+    func isImageFileName(_ name: String) -> Bool {
+        isPreviewableImage(name: name)
+    }
+
+    func requestThumbnailIfNeeded(for entry: RemoteEntry) {
+        guard
+            !entry.isFolder,
+            isPreviewableImage(name: entry.name),
+            thumbnailCache[entry.id] == nil,
+            !thumbnailLoading.contains(entry.id),
+            let device = selectedDevice
+        else { return }
+
+        thumbnailLoading.insert(entry.id)
+        let deviceIndex = Int32(device.index)
+        let objectID = entry.id
+        let ext = URL(fileURLWithPath: entry.name).pathExtension
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mtp-thumb-\(UUID().uuidString).\(ext.isEmpty ? "img" : ext)")
+
+        DispatchQueue.global(qos: .utility).async {
+            var errOut: UnsafeMutablePointer<CChar>?
+            let code: Int32 = self.mtpQueue.sync {
+                tempURL.path.withCString { path in
+                    mtp_download_file(deviceIndex, objectID, path, &errOut)
+                }
+            }
+            if let errOut { mtp_free_string(errOut) }
+
+            let image = (code == 0) ? NSImage(contentsOf: tempURL) : nil
+            try? FileManager.default.removeItem(at: tempURL)
+
+            DispatchQueue.main.async {
+                self.thumbnailLoading.remove(entry.id)
+                if let image {
+                    self.thumbnailCache[entry.id] = image
+                }
+            }
+        }
+    }
+
+    private func cleanupPreviewTempFile() {
+        if let previewTempURL {
+            try? FileManager.default.removeItem(at: previewTempURL)
+            self.previewTempURL = nil
+        }
+    }
+
+    private func callJSON(_ call: (_ jsonOut: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>,
+                                    _ errOut: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> Int32) throws -> String {
+        var jsonOut: UnsafeMutablePointer<CChar>?
+        var errOut: UnsafeMutablePointer<CChar>?
+
+        defer {
+            if let jsonOut { mtp_free_string(jsonOut) }
+            if let errOut { mtp_free_string(errOut) }
+        }
+
+        let code: Int32 = mtpQueue.sync {
+            call(&jsonOut, &errOut)
+        }
+        if code != 0 {
+            let message = errOut.map { String(cString: $0) } ?? "未知错误"
+            throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
+        }
+
+        guard let jsonOut else {
+            throw NSError(domain: "MTP", code: -1, userInfo: [NSLocalizedDescriptionKey: "返回数据为空"])
+        }
+        return String(cString: jsonOut)
+    }
+
+    private func callNoResult(_ call: (_ errOut: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> Int32) throws {
+        var errOut: UnsafeMutablePointer<CChar>?
+        defer {
+            if let errOut { mtp_free_string(errOut) }
+        }
+
+        let code: Int32 = mtpQueue.sync {
+            call(&errOut)
+        }
+        if code != 0 {
+            let message = errOut.map { String(cString: $0) } ?? "未知错误"
+            throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
+        }
+    }
+}
