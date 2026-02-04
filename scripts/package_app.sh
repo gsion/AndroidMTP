@@ -38,7 +38,9 @@ install_name_tool -change "/usr/local/opt/libmtp/lib/libmtp.9.dylib" "@rpath/lib
 install_name_tool -change "/opt/homebrew/opt/libusb/lib/libusb-1.0.0.dylib" "@rpath/libusb-1.0.0.dylib" "$MACOS_DIR/$APP_NAME" || true
 install_name_tool -change "/usr/local/opt/libusb/lib/libusb-1.0.0.dylib" "@rpath/libusb-1.0.0.dylib" "$MACOS_DIR/$APP_NAME" || true
 
-install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS_DIR/$APP_NAME" || true
+if ! otool -l "$MACOS_DIR/$APP_NAME" | grep -Fq "@executable_path/../Frameworks"; then
+    install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS_DIR/$APP_NAME"
+fi
 
 if [[ -f "$ICON_SOURCE_PNG" ]]; then
     ICONSET_DIR="$(mktemp -d)/${ICON_NAME}.iconset"

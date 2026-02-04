@@ -19,6 +19,8 @@ struct ContentView: View {
                             terminatingView
                         } else if model.isMTPBusyBlocked {
                             mtpBusyView
+                        } else if model.isCopying {
+                            copyingView
                         } else if model.isUploading {
                             uploadingView
                         } else if model.isDownloading {
@@ -228,7 +230,6 @@ struct ContentView: View {
             Button { model.openSelectedFolder() } label: { Label("打开", systemImage: "folder") }
                 .disabled(model.selectedEntry?.isFolder != true)
             Button { model.uploadFile() } label: { Label("上传", systemImage: "square.and.arrow.up") }
-            Button { model.createFolderDefault() } label: { Label("新建文件夹", systemImage: "folder.badge.plus") }
             Button { model.downloadSelected() } label: { Label("下载", systemImage: "square.and.arrow.down") }
                 .disabled(model.selectedEntry == nil)
             Button { model.startRenameSelected() } label: { Label("重命名", systemImage: "pencil") }
@@ -352,7 +353,12 @@ struct ContentView: View {
         }
         .listStyle(.inset(alternatesRowBackgrounds: true))
         .contextMenu {
+            Button(model.albumToggleTitle) { model.toggleAlbumVisibility() }
+            Button("新建文件") { model.createFileDefault() }
             Button("新建文件夹") { model.createFolderDefault() }
+            Divider()
+            Button("粘贴") { model.pasteClipboard() }
+                .disabled(!model.hasClipboardEntry)
         }
         .onChange(of: model.renamingEntryID) { newID in
             if newID == nil {
@@ -486,6 +492,13 @@ struct ContentView: View {
                 ProgressView(value: Double(used), total: Double(storage.maxCapacity))
                     .progressViewStyle(.linear)
             }
+            if let pending = model.clipboardPendingText {
+                HStack {
+                    Text(pending)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+            }
         }
         .font(.caption)
         .padding(.horizontal, 12)
@@ -544,6 +557,25 @@ struct ContentView: View {
         .padding(24)
     }
 
+    private var copyingView: some View {
+        VStack(spacing: 18) {
+            Spacer()
+            Text("正在复制文件")
+                .font(.title2.weight(.semibold))
+            ProgressView(value: model.copyProgress, total: 1.0)
+                .progressViewStyle(.linear)
+                .frame(maxWidth: 520)
+            Text("\(ByteCountFormatter.string(fromByteCount: Int64(model.copyBytesSent), countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: Int64(model.copyBytesTotal), countStyle: .file))")
+                .font(.body.monospacedDigit())
+                .foregroundStyle(.secondary)
+            Text(model.copyProgressText.isEmpty ? "请稍候..." : model.copyProgressText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        .padding(24)
+    }
+
     private var showPreviewPane: Bool {
         guard let entry = model.selectedEntry, !entry.isFolder else { return false }
         return model.isImageFileName(entry.name)
@@ -551,9 +583,17 @@ struct ContentView: View {
 
     @ViewBuilder
     private func rowMenu(for item: RemoteEntry) -> some View {
+        Button(model.albumToggleTitle) { model.toggleAlbumVisibility() }
+        Button("新建文件") { model.createFileDefault() }
+        Divider()
         if item.isFolder {
             Button("打开") { model.openFolder(item) }
         }
+        Button("复制") { model.copy(entry: item) }
+        Button("剪切") { model.move(entry: item) }
+        Button("粘贴") { model.pasteClipboard() }
+            .disabled(!model.hasClipboardEntry)
+        Divider()
         Button("下载") { model.download(entry: item) }
         Button("重命名") { model.startRename(entry: item) }
         Button("删除", role: .destructive) { model.delete(entry: item) }

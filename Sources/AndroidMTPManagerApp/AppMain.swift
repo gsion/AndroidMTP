@@ -14,7 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         isHandlingTermination = true
         model.shutdownMTPAndExit {
-            sender.reply(toApplicationShouldTerminate: true)
+            NSApplication.shared.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
     }

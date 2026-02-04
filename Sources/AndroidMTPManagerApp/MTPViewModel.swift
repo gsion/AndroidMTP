@@ -64,6 +64,16 @@ enum FileSortKey: String {
     case size
 }
 
+enum PasteMode {
+    case copy
+    case move
+}
+
+struct ClipboardEntry {
+    let entry: RemoteEntry
+    let mode: PasteMode
+}
+
 enum RowDensity: String, CaseIterable, Identifiable {
     case compact
     case normal
@@ -122,6 +132,11 @@ final class MTPViewModel: ObservableObject {
     @Published var uploadProgressText: String = ""
     @Published var uploadBytesSent: UInt64 = 0
     @Published var uploadBytesTotal: UInt64 = 0
+    @Published var isCopying = false
+    @Published var copyProgress: Double = 0
+    @Published var copyProgressText: String = ""
+    @Published var copyBytesSent: UInt64 = 0
+    @Published var copyBytesTotal: UInt64 = 0
     @Published var isDownloading = false
     @Published var isDownloadBlocking = false
     @Published var downloadProgress: Double = 0
@@ -139,8 +154,15 @@ final class MTPViewModel: ObservableObject {
     private var previewTempURL: URL?
     private var thumbnailLoading: Set<UInt32> = []
     private var terminationInProgress = false
+    @Published private var clipboardEntry: ClipboardEntry?
+    @Published var hasClipboardEntry = false
+    @Published var clipboardPendingText: String?
+    var hasNoMediaInCurrentDirectory: Bool {
+        entries.contains { !$0.isFolder && $0.name == ".nomedia" }
+    }
+    var albumToggleTitle: String { hasNoMediaInCurrentDirectory ? "显示媒体" : "隐藏媒体" }
 
-    func shutdownMTPAndExit(_ completion: @escaping () -> Void) {
+    func shutdownMTPAndExit(_ completion: @escaping @MainActor @Sendable () -> Void) {
         if terminationInProgress {
             completion()
             return
@@ -152,7 +174,7 @@ final class MTPViewModel: ObservableObject {
             self.mtpQueue.sync {
                 mtp_reset_session()
             }
-            DispatchQueue.main.async {
+            Task { @MainActor in
                 completion()
             }
         }
@@ -332,6 +354,152 @@ final class MTPViewModel: ObservableObject {
         delete(entry: entry, on: device)
     }
 
+    func copySelected() {
+        guard let selectedEntry else { return }
+        setClipboardEntry(ClipboardEntry(entry: selectedEntry, mode: .copy))
+    }
+
+    func moveSelected() {
+        guard let selectedEntry else { return }
+        setClipboardEntry(ClipboardEntry(entry: selectedEntry, mode: .move))
+    }
+
+    func copy(entry: RemoteEntry) {
+        setClipboardEntry(ClipboardEntry(entry: entry, mode: .copy))
+    }
+
+    func move(entry: RemoteEntry) {
+        setClipboardEntry(ClipboardEntry(entry: entry, mode: .move))
+    }
+
+    func pasteClipboard() {
+        guard
+            let payload = clipboardEntry,
+            let device = selectedDevice,
+            let storage = selectedStorage
+        else { return }
+
+        if isUploading || isDownloading || isCopying { return }
+        if payload.entry.parentId == currentParentId && payload.entry.storageId == storage.id {
+            errorMessage = "目标目录与源目录相同"
+            return
+        }
+
+        let deviceIndex = Int32(device.index)
+        switch payload.mode {
+        case .move:
+            runBusy {
+                try callNoResult { errOut in
+                    mtp_move_object(deviceIndex, payload.entry.id, storage.id, currentParentId, errOut)
+                }
+                setClipboardEntry(nil)
+                try refreshEntries()
+            }
+        case .copy:
+            isCopying = true
+            copyProgress = 0
+            copyProgressText = "准备复制..."
+            copyBytesSent = 0
+            copyBytesTotal = max(UInt64(1), payload.entry.size)
+            let targetParentID = currentParentId
+
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self else { return }
+                do {
+                    func listEntries(storageID: UInt32, parentID: UInt32) throws -> [RemoteEntry] {
+                        var jsonOut: UnsafeMutablePointer<CChar>?
+                        var errOut: UnsafeMutablePointer<CChar>?
+                        let code: Int32 = self.mtpQueue.sync {
+                            mtp_list_entries(deviceIndex, storageID, parentID, &jsonOut, &errOut)
+                        }
+                        defer {
+                            if let jsonOut { mtp_free_string(jsonOut) }
+                            if let errOut { mtp_free_string(errOut) }
+                        }
+                        if code != 0 {
+                            let message = errOut.map { String(cString: $0) } ?? "读取目录失败"
+                            throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
+                        }
+                        guard let jsonOut else { return [] }
+                        return try JSONDecoder().decode([RemoteEntry].self, from: Data(String(cString: jsonOut).utf8))
+                    }
+
+                    func totalSize(for node: RemoteEntry) throws -> UInt64 {
+                        if !node.isFolder { return max(UInt64(1), node.size) }
+                        let children = try listEntries(storageID: node.storageId, parentID: node.id)
+                        if children.isEmpty { return 1 }
+                        return try children.reduce(UInt64(0)) { partial, child in
+                            try partial + totalSize(for: child)
+                        }
+                    }
+
+                    func copyNode(_ node: RemoteEntry, toParent parentID: UInt32, done: inout UInt64) throws {
+                        if node.isFolder {
+                            var folderID: UInt32 = 0
+                            var errOut: UnsafeMutablePointer<CChar>?
+                            let code: Int32 = self.mtpQueue.sync {
+                                node.name.withCString { folderName in
+                                    mtp_create_folder(deviceIndex, storage.id, parentID, folderName, &folderID, &errOut)
+                                }
+                            }
+                            let message = errOut.map { String(cString: $0) }
+                            if let errOut { mtp_free_string(errOut) }
+                            if code != 0 {
+                                throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message ?? "创建文件夹失败：\(node.name)"])
+                            }
+                            let children = try listEntries(storageID: node.storageId, parentID: node.id)
+                            for child in children {
+                                try copyNode(child, toParent: folderID, done: &done)
+                            }
+                        } else {
+                            var errOut: UnsafeMutablePointer<CChar>?
+                            let code: Int32 = self.mtpQueue.sync {
+                                mtp_copy_object(deviceIndex, node.id, storage.id, parentID, &errOut)
+                            }
+                            let message = errOut.map { String(cString: $0) }
+                            if let errOut { mtp_free_string(errOut) }
+                            if code != 0 {
+                                throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message ?? "复制失败：\(node.name)"])
+                            }
+                            done += max(UInt64(1), node.size)
+                            let sent = done
+                            Task { @MainActor [weak self] in
+                                guard let self else { return }
+                                self.copyProgressText = "复制中..."
+                                self.copyBytesSent = sent
+                                self.copyProgress = min(1.0, Double(sent) / Double(max(UInt64(1), self.copyBytesTotal)))
+                            }
+                        }
+                    }
+
+                    let total = try totalSize(for: payload.entry)
+                    Task { @MainActor [weak self] in
+                        self?.copyBytesTotal = max(UInt64(1), total)
+                    }
+                    var done: UInt64 = 0
+                    try copyNode(payload.entry, toParent: targetParentID, done: &done)
+
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.isCopying = false
+                        self.copyProgress = 1
+                        self.copyProgressText = ""
+                        self.setClipboardEntry(nil)
+                        self.refreshCurrentDirectory()
+                    }
+                } catch {
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.isCopying = false
+                        self.copyProgress = 0
+                        self.copyProgressText = ""
+                        self.errorMessage = error.localizedDescription
+                    }
+                }
+            }
+        }
+    }
+
     private func delete(entry: RemoteEntry, on device: DeviceInfo) {
         selectEntry(entry)
 
@@ -412,6 +580,70 @@ final class MTPViewModel: ObservableObject {
         runBusy {
             _ = try callUInt32 { idOut, errOut in
                 mtp_create_folder(Int32(device.index), storage.id, currentParentId, defaultName, idOut, errOut)
+            }
+            try refreshEntries()
+        }
+    }
+
+    func createFileDefault() {
+        createEmptyRemoteFile(named: "新建文件")
+    }
+
+    func createNoMediaFile() {
+        guard let device = selectedDevice, let storage = selectedStorage else { return }
+        let tempRemoteName = "tmp-\(Int(Date().timeIntervalSince1970))"
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mtp-empty-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: tempURL.path, contents: Data(), attributes: nil)
+
+        runBusy {
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            try callNoResult { errOut in
+                tempURL.path.withCString { localPath in
+                    tempRemoteName.withCString { remoteName in
+                        mtp_upload_file(Int32(device.index), storage.id, currentParentId, localPath, remoteName, errOut)
+                    }
+                }
+            }
+            try refreshEntries()
+            guard let created = entries.first(where: { !$0.isFolder && $0.name == tempRemoteName }) else {
+                throw NSError(domain: "MTP", code: -1, userInfo: [NSLocalizedDescriptionKey: "创建 .nomedia 失败"])
+            }
+            try callNoResult { errOut in
+                mtp_rename_object(Int32(device.index), created.id, ".nomedia", errOut)
+            }
+            try refreshEntries()
+        }
+    }
+
+    func toggleAlbumVisibility() {
+        if hasNoMediaInCurrentDirectory {
+            guard let device = selectedDevice, let noMedia = entries.first(where: { !$0.isFolder && $0.name == ".nomedia" }) else { return }
+            runBusy {
+                try callNoResult { errOut in
+                    mtp_delete_object(Int32(device.index), noMedia.id, errOut)
+                }
+                try refreshEntries()
+            }
+        } else {
+            createNoMediaFile()
+        }
+    }
+
+    private func createEmptyRemoteFile(named remoteName: String) {
+        guard let device = selectedDevice, let storage = selectedStorage else { return }
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mtp-empty-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: tempURL.path, contents: Data(), attributes: nil)
+
+        runBusy {
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            try callNoResult { errOut in
+                tempURL.path.withCString { localPath in
+                    remoteName.withCString { name in
+                        mtp_upload_file(Int32(device.index), storage.id, currentParentId, localPath, name, errOut)
+                    }
+                }
             }
             try refreshEntries()
         }
@@ -699,7 +931,8 @@ final class MTPViewModel: ObservableObject {
             let message = error.localizedDescription
             if isBusyByOtherAppError(message) {
                 isMTPBusyBlocked = true
-                mtpBusyMessage = "检测到 MTP 可能被其他应用占用，请关闭 Android File Transfer / OpenMTP / 其他 MTP 工具后重试。"
+                mtpBusyMessage = "检测到 MTP 被其他应用占用或 USB 权限冲突（如 libusb_claim_interface=-3）。请关闭 Android File Transfer / OpenMTP / 图像捕获等程序后重试。"
+                showConnectDeviceOnly = false
                 errorMessage = nil
             } else if isNoDeviceError(message) {
                 showConnectDeviceOnly = true
@@ -723,10 +956,17 @@ final class MTPViewModel: ObservableObject {
     private func isBusyByOtherAppError(_ message: String) -> Bool {
         let patterns = [
             "libusb_claim_interface",
+            "libusb_claim_interface() = -3",
             "Unable to initialize device",
             "Result too large",
+            "读取设备存储信息失败。libmtp=",
+            "PTP Layer error 02fe",
+            "could not get object handles",
             "被其他应用占用",
             "设备被占用",
+            "权限冲突",
+            "Access denied",
+            "LIBMTP PANIC",
             "Resource busy",
             "busy"
         ]
@@ -737,8 +977,7 @@ final class MTPViewModel: ObservableObject {
         let patterns = [
             "未检测到 MTP 设备",
             "请确认手机已解锁并启用文件传输模式",
-            "No MTP devices",
-            "读取设备存储信息失败"
+            "No MTP devices"
         ]
         return patterns.contains { message.localizedCaseInsensitiveContains($0) }
     }
@@ -932,20 +1171,37 @@ final class MTPViewModel: ObservableObject {
         }
     }
 
+    private func setClipboardEntry(_ entry: ClipboardEntry?) {
+        clipboardEntry = entry
+        hasClipboardEntry = (entry != nil)
+        if let entry {
+            switch entry.mode {
+            case .copy:
+                clipboardPendingText = "待粘贴（复制）: \(entry.entry.name)"
+            case .move:
+                clipboardPendingText = "待粘贴（剪切）: \(entry.entry.name)"
+            }
+        } else {
+            clipboardPendingText = nil
+        }
+    }
+
     func dragProvider(for entry: RemoteEntry) -> NSItemProvider {
         guard let device = selectedDevice else {
             return NSItemProvider()
         }
         let deviceIndex = Int32(device.index)
         let queue = mtpQueue
+        typealias ExportResultHandler = @Sendable (Result<URL, Error>) -> Void
+
         final class ExportCoordinator: @unchecked Sendable {
             private let lock = NSLock()
             private var started = false
             private var result: Result<URL, Error>?
-            private var waiters: [(Result<URL, Error>) -> Void] = []
+            private var waiters: [ExportResultHandler] = []
 
-            func run(_ work: @escaping (@escaping (Result<URL, Error>) -> Void) -> Void,
-                     completion: @escaping (Result<URL, Error>) -> Void) {
+            func run(_ work: @escaping @Sendable (@escaping ExportResultHandler) -> Void,
+                     completion: @escaping ExportResultHandler) {
                 lock.lock()
                 if let result {
                     lock.unlock()
@@ -973,7 +1229,7 @@ final class MTPViewModel: ObservableObject {
 
         let provider = NSItemProvider()
         provider.suggestedName = entry.name
-        let exportItem: (@escaping (Result<URL, Error>) -> Void) -> Void = { completion in
+        let exportItem: @Sendable (@escaping ExportResultHandler) -> Void = { completion in
             coordinator.run({ finish in
                 DispatchQueue.global(qos: .userInitiated).async {
                     var shouldShowProgress = false

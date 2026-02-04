@@ -439,6 +439,13 @@ int mtp_list_devices(char **json_out, char **error_out) {
 
     LIBMTP_Init();
     int detect_status = LIBMTP_Detect_Raw_Devices(&raw_devices, &raw_count);
+    if (detect_status == LIBMTP_ERROR_NO_DEVICE_ATTACHED || raw_count == 0) {
+        if (json_out) {
+            *json_out = dup_cstr("[]");
+        }
+        free(raw_devices);
+        return 0;
+    }
     if (detect_status != 0 || raw_count < 0) {
         set_error(error_out, "扫描 MTP 设备失败。请确认 libmtp 安装正确。\n");
         free(raw_devices);
@@ -459,40 +466,57 @@ int mtp_list_devices(char **json_out, char **error_out) {
         return -1;
     }
 
+    int device_count = 0;
     for (int i = 0; i < raw_count; i++) {
         LIBMTP_mtpdevice_t *device = LIBMTP_Open_Raw_Device_Uncached(&raw_devices[i]);
-        if (!device) {
-            continue;
-        }
-
-        char *friendly = LIBMTP_Get_Friendlyname(device);
-        if (!friendly || friendly[0] == '\0') {
-            if (friendly) {
-                free(friendly);
-                friendly = NULL;
+        char *friendly = NULL;
+        if (device) {
+            friendly = LIBMTP_Get_Friendlyname(device);
+            if (!friendly || friendly[0] == '\0') {
+                if (friendly) {
+                    free(friendly);
+                    friendly = NULL;
+                }
+                char *vendor = LIBMTP_Get_Manufacturername(device);
+                char *model = LIBMTP_Get_Modelname(device);
+                const char *vendor_text = vendor ? vendor : "";
+                const char *model_text = model ? model : "";
+                if (vendor_text[0] != '\0' && model_text[0] != '\0') {
+                    size_t len = strlen(vendor_text) + strlen(model_text) + 2;
+                    friendly = malloc(len);
+                    if (friendly) {
+                        snprintf(friendly, len, "%s %s", vendor_text, model_text);
+                    }
+                } else if (model_text[0] != '\0') {
+                    friendly = dup_cstr(model_text);
+                } else {
+                    friendly = dup_cstr("Android Device");
+                }
+                if (vendor) free(vendor);
+                if (model) free(model);
             }
-            char *vendor = LIBMTP_Get_Manufacturername(device);
-            char *model = LIBMTP_Get_Modelname(device);
-            const char *vendor_text = vendor ? vendor : "";
-            const char *model_text = model ? model : "";
-            if (vendor_text[0] != '\0' && model_text[0] != '\0') {
-                size_t len = strlen(vendor_text) + strlen(model_text) + 2;
+        } else {
+            const char *vendor_text = raw_devices[i].device_entry.vendor ? raw_devices[i].device_entry.vendor : "";
+            const char *product_text = raw_devices[i].device_entry.product ? raw_devices[i].device_entry.product : "";
+            if (vendor_text[0] != '\0' && product_text[0] != '\0') {
+                size_t len = strlen(vendor_text) + strlen(product_text) + 2;
                 friendly = malloc(len);
                 if (friendly) {
-                    snprintf(friendly, len, "%s %s", vendor_text, model_text);
+                    snprintf(friendly, len, "%s %s", vendor_text, product_text);
                 }
-            } else if (model_text[0] != '\0') {
-                friendly = dup_cstr(model_text);
+            } else if (product_text[0] != '\0') {
+                friendly = dup_cstr(product_text);
             } else {
                 friendly = dup_cstr("Android Device");
             }
-            if (vendor) free(vendor);
-            if (model) free(model);
+        }
+        if (!friendly) {
+            friendly = dup_cstr("Android Device");
         }
 
         const char *usb_speed = usb_speed_text_for_raw_device(&raw_devices[i]);
 
-        if (!sb_append_fmt(&sb, "%s{\"index\":%d,\"name\":", i == 0 ? "" : ",", i) ||
+        if (!sb_append_fmt(&sb, "%s{\"index\":%d,\"name\":", device_count == 0 ? "" : ",", i) ||
             !sb_append_json_string(&sb, friendly) ||
             !sb_append_raw(&sb, ",\"usbSpeed\":") ||
             !sb_append_json_string(&sb, usb_speed) ||
@@ -505,7 +529,7 @@ int mtp_list_devices(char **json_out, char **error_out) {
             return -1;
         }
 
-        if (LIBMTP_Get_Storage(device, LIBMTP_STORAGE_SORTBY_NOTSORTED) == 0) {
+        if (device && LIBMTP_Get_Storage(device, LIBMTP_STORAGE_SORTBY_NOTSORTED) == 0) {
             LIBMTP_devicestorage_t *storage = device->storage;
             int s = 0;
             while (storage) {
@@ -541,6 +565,7 @@ int mtp_list_devices(char **json_out, char **error_out) {
 
         free(friendly);
         close_device(device);
+        device_count++;
     }
 
     free(raw_devices);
@@ -789,6 +814,40 @@ int mtp_create_folder(int device_index, uint32_t storage_id, uint32_t parent_id,
 
     if (new_folder_id_out) {
         *new_folder_id_out = folder_id;
+    }
+    return 0;
+}
+
+int mtp_copy_object(int device_index, uint32_t object_id, uint32_t dest_storage_id, uint32_t dest_parent_id, char **error_out) {
+    if (error_out) {
+        *error_out = NULL;
+    }
+    LIBMTP_mtpdevice_t *device = NULL;
+    if (open_device_by_index(device_index, &device, error_out) != 0) {
+        return -1;
+    }
+    int ret = LIBMTP_Copy_Object(device, object_id, dest_storage_id, dest_parent_id);
+    close_device(device);
+    if (ret != 0) {
+        set_error(error_out, "复制失败（id=%u）", object_id);
+        return -1;
+    }
+    return 0;
+}
+
+int mtp_move_object(int device_index, uint32_t object_id, uint32_t dest_storage_id, uint32_t dest_parent_id, char **error_out) {
+    if (error_out) {
+        *error_out = NULL;
+    }
+    LIBMTP_mtpdevice_t *device = NULL;
+    if (open_device_by_index(device_index, &device, error_out) != 0) {
+        return -1;
+    }
+    int ret = LIBMTP_Move_Object(device, object_id, dest_storage_id, dest_parent_id);
+    close_device(device);
+    if (ret != 0) {
+        set_error(error_out, "移动失败（id=%u）", object_id);
+        return -1;
     }
     return 0;
 }
