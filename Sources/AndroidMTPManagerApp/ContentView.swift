@@ -5,6 +5,7 @@ struct ContentView: View {
     @EnvironmentObject var model: MTPViewModel
     @State private var isDropTargeted = false
     @FocusState private var renamingFieldID: UInt32?
+    @FocusState private var listFocused: Bool
 
     var body: some View {
         Group {
@@ -50,6 +51,9 @@ struct ContentView: View {
                                 transferProgressBar
                                 Divider()
                                 statusBar
+                            }
+                            .overlay(alignment: .topLeading) {
+                                keyboardShortcutLayer
                             }
                             .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTargeted, perform: handleFileDrop(providers:))
                             .overlay {
@@ -150,6 +154,11 @@ struct ContentView: View {
             Text(model.uploadProgressText.isEmpty ? "请稍候..." : model.uploadProgressText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            Button(model.isUploadCancelling ? "取消中..." : "取消上传") {
+                model.cancelUpload()
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.isUploadCancelling)
             Spacer()
         }
         .padding(24)
@@ -225,15 +234,18 @@ struct ContentView: View {
     private var toolbar: some View {
         HStack(spacing: 8) {
             Button { model.goUp() } label: { Label("返回", systemImage: "chevron.left") }
+                .keyboardShortcut(.upArrow, modifiers: [.command])
             Button { model.refreshCurrentDirectory() } label: { Label("刷新", systemImage: "arrow.clockwise") }
             Divider().frame(height: 14)
-            Button { model.openSelectedFolder() } label: { Label("打开", systemImage: "folder") }
-                .disabled(model.selectedEntry?.isFolder != true)
+            Button { model.openOrDownloadSelected() } label: { Label("打开", systemImage: "folder") }
+                .disabled(model.selectedEntry == nil)
+                .keyboardShortcut(.downArrow, modifiers: [.command])
             Button { model.uploadFile() } label: { Label("上传", systemImage: "square.and.arrow.up") }
             Button { model.downloadSelected() } label: { Label("下载", systemImage: "square.and.arrow.down") }
                 .disabled(model.selectedEntry == nil)
             Button { model.startRenameSelected() } label: { Label("重命名", systemImage: "pencil") }
                 .disabled(model.selectedEntry == nil)
+                .keyboardShortcut(.return, modifiers: [])
             Button(role: .destructive) { model.deleteSelected() } label: { Label("删除", systemImage: "trash") }
                 .disabled(model.selectedEntry == nil)
             Picker("行高", selection: $model.rowDensity) {
@@ -286,78 +298,113 @@ struct ContentView: View {
     }
 
     private var fileList: some View {
-        List(selection: Binding(get: {
-            model.selectedEntry?.id
-        }, set: { newID in
-            if newID == nil, model.renamingEntryID != nil {
-                model.submitRename()
-                return
+        ScrollViewReader { proxy in
+            List(selection: Binding(get: {
+                model.selectedEntry?.id
+            }, set: { newID in
+                if newID == nil, model.renamingEntryID != nil {
+                    model.submitRename()
+                    return
+                }
+                model.selectEntry(model.sortedEntries.first(where: { $0.id == newID }))
+            })) {
+                ForEach(model.sortedEntries) { item in
+                    let isEditingRow = model.renamingEntryID == item.id
+                    HStack {
+                        if isEditingRow {
+                            HStack(spacing: 8) {
+                                rowIcon(for: item)
+                                TextField("", text: $model.renameDraft)
+                                    .textFieldStyle(.roundedBorder)
+                                    .focused($renamingFieldID, equals: item.id)
+                                    .onSubmit { model.submitRename() }
+                            }
+                        } else {
+                            HStack(spacing: 8) {
+                                rowIcon(for: item)
+                                Text(item.name)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        Text(item.typeDisplay)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 90, alignment: .leading)
+                        Text(formatDate(item.modifiedAt))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 150, alignment: .trailing)
+                        Text(item.isFolder ? "--" : ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 120, alignment: .trailing)
+                    }
+                    .contentShape(Rectangle())
+                    .tag(item.id)
+                    .id(item.id)
+                    .contextMenu { rowMenu(for: item) }
+                    .frame(height: model.rowDensity.rowHeight)
+                    .onAppear {
+                        if isEditingRow {
+                            let id = item.id
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                                renamingFieldID = id
+                            }
+                        }
+                    }
+                    .modifier(RowInteractionModifier(
+                        isEditingRow: isEditingRow,
+                        onDragProvider: { model.dragProvider(for: item) },
+                        onTap: {
+                            listFocused = true
+                            model.selectEntry(item)
+                            if model.renamingEntryID != nil, model.renamingEntryID != item.id {
+                                model.cancelRename()
+                            }
+                        },
+                        onDoubleTap: {
+                            if item.isFolder {
+                                model.openFolder(item)
+                            } else {
+                                model.download(entry: item)
+                            }
+                        }
+                    ))
+                }
             }
-            model.selectEntry(model.sortedEntries.first(where: { $0.id == newID }))
-        })) {
-            ForEach(model.sortedEntries) { item in
-                let isEditingRow = model.renamingEntryID == item.id
-                HStack {
-                    if isEditingRow {
-                        HStack(spacing: 8) {
-                            rowIcon(for: item)
-                            TextField("", text: $model.renameDraft)
-                                .textFieldStyle(.roundedBorder)
-                                .focused($renamingFieldID, equals: item.id)
-                                .onSubmit { model.submitRename() }
-                        }
-                    } else {
-                        HStack(spacing: 8) {
-                            rowIcon(for: item)
-                            Text(item.name)
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer()
-                    Text(item.typeDisplay)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 90, alignment: .leading)
-                    Text(formatDate(item.modifiedAt))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 150, alignment: .trailing)
-                    Text(item.isFolder ? "--" : ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 120, alignment: .trailing)
-                }
-                .contentShape(Rectangle())
-                .tag(item.id)
-                .contextMenu { rowMenu(for: item) }
-                .frame(height: model.rowDensity.rowHeight)
-                .onAppear {
-                    if isEditingRow {
-                        let id = item.id
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                            renamingFieldID = id
-                        }
+            .onChange(of: model.selectedEntry?.id) { selectedID in
+                guard let selectedID else { return }
+                DispatchQueue.main.async {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        proxy.scrollTo(selectedID, anchor: .center)
                     }
                 }
-                .modifier(RowInteractionModifier(
-                    isEditingRow: isEditingRow,
-                    onDragProvider: { model.dragProvider(for: item) },
-                    onTap: {
-                        model.selectEntry(item)
-                        if model.renamingEntryID != nil, model.renamingEntryID != item.id {
-                            model.cancelRename()
-                        }
-                    },
-                    onDoubleTap: {
-                        if item.isFolder { model.openFolder(item) }
-                    }
-                ))
             }
         }
         .listStyle(.inset(alternatesRowBackgrounds: true))
+        .focusable()
+        .focused($listFocused)
+        .onAppear { listFocused = true }
         .contextMenu {
             Button(model.albumToggleTitle) { model.toggleAlbumVisibility() }
             Button("新建文件") { model.createFileDefault() }
-            Button("新建文件夹") { model.createFolderDefault() }
+            Button {
+                model.createFolderDefault()
+            } label: {
+                HStack {
+                    Text("新建文件夹")
+                    Spacer()
+                    Text("⌘N").foregroundStyle(.secondary)
+                }
+            }
             Divider()
-            Button("粘贴") { model.pasteClipboard() }
+            Button {
+                model.pasteClipboard()
+            } label: {
+                HStack {
+                    Text("粘贴")
+                    Spacer()
+                    Text("⌘V").foregroundStyle(.secondary)
+                }
+            }
                 .disabled(!model.hasClipboardEntry)
         }
         .onChange(of: model.renamingEntryID) { newID in
@@ -552,6 +599,11 @@ struct ContentView: View {
             Text(model.downloadProgressText.isEmpty ? "请稍候..." : model.downloadProgressText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            Button(model.isDownloadCancelling ? "取消中..." : "取消下载") {
+                model.cancelDownload()
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.isDownloadCancelling)
             Spacer()
         }
         .padding(24)
@@ -587,16 +639,64 @@ struct ContentView: View {
         Button("新建文件") { model.createFileDefault() }
         Divider()
         if item.isFolder {
-            Button("打开") { model.openFolder(item) }
+            Button {
+                model.openFolder(item)
+            } label: {
+                HStack {
+                    Text("打开")
+                    Spacer()
+                    Text("⌘↓").foregroundStyle(.secondary)
+                }
+            }
         }
-        Button("复制") { model.copy(entry: item) }
-        Button("剪切") { model.move(entry: item) }
-        Button("粘贴") { model.pasteClipboard() }
+        Button {
+            model.copy(entry: item)
+        } label: {
+            HStack {
+                Text("复制")
+                Spacer()
+                Text("⌘C").foregroundStyle(.secondary)
+            }
+        }
+        Button {
+            model.move(entry: item)
+        } label: {
+            HStack {
+                Text("剪切")
+                Spacer()
+                Text("⌘X").foregroundStyle(.secondary)
+            }
+        }
+        Button {
+            model.pasteClipboard()
+        } label: {
+            HStack {
+                Text("粘贴")
+                Spacer()
+                Text("⌘V").foregroundStyle(.secondary)
+            }
+        }
             .disabled(!model.hasClipboardEntry)
         Divider()
         Button("下载") { model.download(entry: item) }
-        Button("重命名") { model.startRename(entry: item) }
-        Button("删除", role: .destructive) { model.delete(entry: item) }
+        Button {
+            model.startRename(entry: item)
+        } label: {
+            HStack {
+                Text("重命名")
+                Spacer()
+                Text("↩").foregroundStyle(.secondary)
+            }
+        }
+        Button(role: .destructive) {
+            model.delete(entry: item)
+        } label: {
+            HStack {
+                Text("删除")
+                Spacer()
+                Text("⌘⌫").foregroundStyle(.secondary)
+            }
+        }
         Divider()
         Text(item.isFolder ? "大小: 文件夹" : "大小: \(ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))")
     }
@@ -640,6 +740,56 @@ struct ContentView: View {
             model.uploadFiles(urls: urls)
         }
         return true
+    }
+
+    private var keyboardShortcutLayer: some View {
+        HStack(spacing: 0) {
+            Button("") {
+                listFocused = true
+                model.copySelected()
+            }
+                .keyboardShortcut("c", modifiers: [.command])
+                .disabled(model.selectedEntry == nil)
+            Button("") {
+                listFocused = true
+                model.moveSelected()
+            }
+                .keyboardShortcut("x", modifiers: [.command])
+                .disabled(model.selectedEntry == nil)
+            Button("") {
+                listFocused = true
+                model.pasteClipboard()
+            }
+                .keyboardShortcut("v", modifiers: [.command])
+                .disabled(!model.hasClipboardEntry)
+            Button("") {
+                listFocused = true
+                model.createFolderDefault()
+            }
+                .keyboardShortcut("n", modifiers: [.command])
+            Button("") {
+                listFocused = true
+                model.moveSelection(up: true)
+            }
+                .keyboardShortcut(.upArrow, modifiers: [])
+                .disabled(model.renamingEntryID != nil || model.entries.isEmpty)
+            Button("") {
+                listFocused = true
+                model.moveSelection(up: false)
+            }
+                .keyboardShortcut(.downArrow, modifiers: [])
+                .disabled(model.renamingEntryID != nil || model.entries.isEmpty)
+            Button("") {
+                listFocused = true
+                model.deleteSelected()
+            }
+                .keyboardShortcut(.delete, modifiers: [.command])
+                .disabled(model.selectedEntry == nil)
+        }
+        .labelsHidden()
+        .opacity(0.001)
+        .frame(width: 1, height: 1)
+        .allowsHitTesting(false)
     }
 }
 

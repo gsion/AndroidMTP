@@ -67,10 +67,12 @@ static atomic_ullong g_upload_total = 0;
 static atomic_ullong g_upload_uploaded = 0;
 static atomic_ullong g_upload_base = 0;
 static atomic_int g_upload_active = 0;
+static atomic_int g_upload_cancel_requested = 0;
 static atomic_ullong g_download_total = 0;
 static atomic_ullong g_download_uploaded = 0;
 static atomic_ullong g_download_base = 0;
 static atomic_int g_download_active = 0;
+static atomic_int g_download_cancel_requested = 0;
 
 static void close_device(LIBMTP_mtpdevice_t *device);
 static void invalidate_cached_device(void);
@@ -369,6 +371,7 @@ void mtp_upload_progress_begin(uint64_t total_bytes) {
     atomic_store(&g_upload_uploaded, 0);
     atomic_store(&g_upload_base, 0);
     atomic_store(&g_upload_active, 1);
+    atomic_store(&g_upload_cancel_requested, 0);
 }
 
 void mtp_upload_progress_set_uploaded(uint64_t uploaded_bytes) {
@@ -377,8 +380,6 @@ void mtp_upload_progress_set_uploaded(uint64_t uploaded_bytes) {
 }
 
 void mtp_upload_progress_end(void) {
-    uint64_t total = atomic_load(&g_upload_total);
-    atomic_store(&g_upload_uploaded, total);
     atomic_store(&g_upload_active, 0);
 }
 
@@ -395,11 +396,20 @@ int mtp_upload_progress_get(uint64_t *uploaded_out, uint64_t *total_out, int *ac
     return 0;
 }
 
+void mtp_upload_cancel_request(void) {
+    atomic_store(&g_upload_cancel_requested, 1);
+}
+
+int mtp_upload_cancel_requested(void) {
+    return atomic_load(&g_upload_cancel_requested);
+}
+
 void mtp_download_progress_begin(uint64_t total_bytes) {
     atomic_store(&g_download_total, total_bytes);
     atomic_store(&g_download_uploaded, 0);
     atomic_store(&g_download_base, 0);
     atomic_store(&g_download_active, 1);
+    atomic_store(&g_download_cancel_requested, 0);
 }
 
 void mtp_download_progress_set_downloaded(uint64_t downloaded_bytes) {
@@ -408,8 +418,6 @@ void mtp_download_progress_set_downloaded(uint64_t downloaded_bytes) {
 }
 
 void mtp_download_progress_end(void) {
-    uint64_t total = atomic_load(&g_download_total);
-    atomic_store(&g_download_uploaded, total);
     atomic_store(&g_download_active, 0);
 }
 
@@ -424,6 +432,14 @@ int mtp_download_progress_get(uint64_t *downloaded_out, uint64_t *total_out, int
         *active_out = atomic_load(&g_download_active);
     }
     return 0;
+}
+
+void mtp_download_cancel_request(void) {
+    atomic_store(&g_download_cancel_requested, 1);
+}
+
+int mtp_download_cancel_requested(void) {
+    return atomic_load(&g_download_cancel_requested);
 }
 
 int mtp_list_devices(char **json_out, char **error_out) {
@@ -744,15 +760,22 @@ int mtp_download_file(int device_index, uint32_t object_id, const char *local_pa
     int ret = LIBMTP_Get_File_To_File(device, object_id, local_path, download_progress_callback, NULL);
     close_device(device);
     if (ret != 0) {
+        if (atomic_load(&g_download_cancel_requested) != 0) {
+            set_error(error_out, "下载已取消");
+            return -2;
+        }
         set_error(error_out, "下载失败：%s", local_path);
         return -1;
     }
     return 0;
 }
 
-int mtp_upload_file(int device_index, uint32_t storage_id, uint32_t parent_id, const char *local_path, const char *remote_name, char **error_out) {
+int mtp_upload_file_with_id(int device_index, uint32_t storage_id, uint32_t parent_id, const char *local_path, const char *remote_name, uint32_t *new_object_id_out, char **error_out) {
     if (error_out) {
         *error_out = NULL;
+    }
+    if (new_object_id_out) {
+        *new_object_id_out = 0;
     }
 
     struct stat st;
@@ -780,15 +803,26 @@ int mtp_upload_file(int device_index, uint32_t storage_id, uint32_t parent_id, c
     file->filetype = LIBMTP_FILETYPE_UNKNOWN;
 
     int ret = LIBMTP_Send_File_From_File(device, local_path, file, upload_progress_callback, NULL);
+    if (ret == 0 && new_object_id_out) {
+        *new_object_id_out = file->item_id;
+    }
 
     LIBMTP_destroy_file_t(file);
     close_device(device);
 
     if (ret != 0) {
+        if (atomic_load(&g_upload_cancel_requested) != 0) {
+            set_error(error_out, "上传已取消");
+            return -2;
+        }
         set_error(error_out, "上传失败：%s", local_path);
         return -1;
     }
     return 0;
+}
+
+int mtp_upload_file(int device_index, uint32_t storage_id, uint32_t parent_id, const char *local_path, const char *remote_name, char **error_out) {
+    return mtp_upload_file_with_id(device_index, storage_id, parent_id, local_path, remote_name, NULL, error_out);
 }
 
 int mtp_create_folder(int device_index, uint32_t storage_id, uint32_t parent_id, const char *folder_name, uint32_t *new_folder_id_out, char **error_out) {

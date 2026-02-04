@@ -132,6 +132,7 @@ final class MTPViewModel: ObservableObject {
     @Published var uploadProgressText: String = ""
     @Published var uploadBytesSent: UInt64 = 0
     @Published var uploadBytesTotal: UInt64 = 0
+    @Published var isUploadCancelling = false
     @Published var isCopying = false
     @Published var copyProgress: Double = 0
     @Published var copyProgressText: String = ""
@@ -143,6 +144,7 @@ final class MTPViewModel: ObservableObject {
     @Published var downloadProgressText: String = ""
     @Published var downloadBytesSent: UInt64 = 0
     @Published var downloadBytesTotal: UInt64 = 0
+    @Published var isDownloadCancelling = false
     @Published var isMTPBusyBlocked = false
     @Published var mtpBusyMessage = ""
     @Published var isTerminating = false
@@ -154,6 +156,9 @@ final class MTPViewModel: ObservableObject {
     private var previewTempURL: URL?
     private var thumbnailLoading: Set<UInt32> = []
     private var terminationInProgress = false
+    private var pendingSelectionID: UInt32?
+    private var pendingSelectionName: String?
+    private var lastVisitedFolderByParent: [UInt32: UInt32] = [:]
     @Published private var clipboardEntry: ClipboardEntry?
     @Published var hasClipboardEntry = false
     @Published var clipboardPendingText: String?
@@ -256,7 +261,17 @@ final class MTPViewModel: ObservableObject {
         entries = decoded
         thumbnailCache = [:]
         thumbnailLoading = []
-        selectEntry(nil)
+        if let selectionID = pendingSelectionID,
+           let target = decoded.first(where: { $0.id == selectionID }) {
+            selectEntry(target)
+        } else if let selectionName = pendingSelectionName,
+                  let target = decoded.first(where: { $0.name == selectionName }) {
+            selectEntry(target)
+        } else {
+            selectEntry(nil)
+        }
+        pendingSelectionID = nil
+        pendingSelectionName = nil
         cancelRename()
     }
 
@@ -300,6 +315,29 @@ final class MTPViewModel: ObservableObject {
         openFolder(selectedEntry)
     }
 
+    func openOrDownloadSelected() {
+        guard let selectedEntry else { return }
+        if selectedEntry.isFolder {
+            openFolder(selectedEntry)
+        } else {
+            download(entry: selectedEntry)
+        }
+    }
+
+    func moveSelection(up: Bool) {
+        let list = sortedEntries
+        guard !list.isEmpty else { return }
+
+        if let current = selectedEntry,
+           let idx = list.firstIndex(where: { $0.id == current.id }) {
+            let nextIndex = up ? max(0, idx - 1) : min(list.count - 1, idx + 1)
+            selectEntry(list[nextIndex])
+            return
+        }
+
+        selectEntry(up ? list[list.count - 1] : list[0])
+    }
+
     func openFolder(_ entry: RemoteEntry) {
         guard entry.isFolder else { return }
         if let device = selectedDevice,
@@ -328,19 +366,35 @@ final class MTPViewModel: ObservableObject {
         if navigationStack.count <= 1 {
             return
         }
-        navigationStack.removeLast()
+        let leavingFolderID = navigationStack.removeLast()
+        let leavingFolderName = breadcrumbs.last?.name
         if breadcrumbs.count > 1 {
             breadcrumbs.removeLast()
         }
         currentParentId = navigationStack.last ?? rootObjectID
+        lastVisitedFolderByParent[currentParentId] = leavingFolderID
+        pendingSelectionID = leavingFolderID
+        pendingSelectionName = leavingFolderName
         runBusy { try refreshEntries() }
     }
 
     func openBreadcrumb(at index: Int) {
         guard index >= 0, index < breadcrumbs.count else { return }
+        let oldStack = navigationStack
+        let oldBreadcrumbs = breadcrumbs
         navigationStack = Array(navigationStack.prefix(index + 1))
         breadcrumbs = Array(breadcrumbs.prefix(index + 1))
         currentParentId = navigationStack.last ?? rootObjectID
+        if oldStack.count > index + 1 {
+            let leavingFolderID = oldStack[index + 1]
+            let leavingFolderName = oldBreadcrumbs[index + 1].name
+            lastVisitedFolderByParent[currentParentId] = leavingFolderID
+            pendingSelectionID = leavingFolderID
+            pendingSelectionName = leavingFolderName
+        } else if let remembered = lastVisitedFolderByParent[currentParentId] {
+            pendingSelectionID = remembered
+            pendingSelectionName = nil
+        }
         runBusy { try refreshEntries() }
     }
 
@@ -561,6 +615,8 @@ final class MTPViewModel: ObservableObject {
             try callNoResult { errOut in
                 mtp_rename_object(Int32(device.index), entry.id, newName, errOut)
             }
+            pendingSelectionID = entry.id
+            pendingSelectionName = newName
             try refreshEntries()
         }
     }
@@ -578,9 +634,11 @@ final class MTPViewModel: ObservableObject {
         guard let device = selectedDevice, let storage = selectedStorage else { return }
         let defaultName = "新建文件夹"
         runBusy {
-            _ = try callUInt32 { idOut, errOut in
+            let newFolderID = try callUInt32 { idOut, errOut in
                 mtp_create_folder(Int32(device.index), storage.id, currentParentId, defaultName, idOut, errOut)
             }
+            pendingSelectionID = newFolderID
+            pendingSelectionName = defaultName
             try refreshEntries()
         }
     }
@@ -669,6 +727,7 @@ final class MTPViewModel: ObservableObject {
         let totalFiles = max(1, flattenFileCount(urls: nodes, fileManager: FileManager.default))
 
         isUploading = true
+        isUploadCancelling = false
         uploadProgress = 0
         uploadProgressText = "准备上传..."
         uploadBytesSent = 0
@@ -679,10 +738,14 @@ final class MTPViewModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             var doneBytes: UInt64 = 0
+            var createdRootObjectIDs: [UInt32] = []
 
             var uploadedCount = 0
 
-            func uploadNode(_ localURL: URL, remoteParent: UInt32) throws {
+            func uploadNode(_ localURL: URL, remoteParent: UInt32, isRoot: Bool) throws {
+                if mtp_upload_cancel_requested() != 0 {
+                    throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: "上传已取消"])
+                }
                 let fm = FileManager.default
                 var isDir = ObjCBool(false)
                 let exists = fm.fileExists(atPath: localURL.path, isDirectory: &isDir)
@@ -701,10 +764,13 @@ final class MTPViewModel: ObservableObject {
                     if createCode != 0 {
                         throw NSError(domain: "MTP", code: Int(createCode), userInfo: [NSLocalizedDescriptionKey: createError ?? "创建文件夹失败：\(localURL.lastPathComponent)"])
                     }
+                    if isRoot {
+                        createdRootObjectIDs.append(folderID)
+                    }
 
                     let children = (try? fm.contentsOfDirectory(at: localURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
                     for child in children.sorted(by: { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }) {
-                        try uploadNode(child, remoteParent: folderID)
+                        try uploadNode(child, remoteParent: folderID, isRoot: false)
                     }
                     return
                 }
@@ -717,10 +783,11 @@ final class MTPViewModel: ObservableObject {
 
                 mtp_upload_progress_set_uploaded(doneBytes)
                 var errOut: UnsafeMutablePointer<CChar>?
+                var newObjectID: UInt32 = 0
                 let code: Int32 = queue.sync {
                     localURL.path.withCString { localPath in
                         localURL.lastPathComponent.withCString { remoteName in
-                            mtp_upload_file(deviceIndex, storageID, remoteParent, localPath, remoteName, &errOut)
+                            mtp_upload_file_with_id(deviceIndex, storageID, remoteParent, localPath, remoteName, &newObjectID, &errOut)
                         }
                     }
                 }
@@ -728,6 +795,9 @@ final class MTPViewModel: ObservableObject {
                 if let errOut { mtp_free_string(errOut) }
                 if code != 0 {
                     throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: errorMessage ?? "上传失败：\(localURL.lastPathComponent)"])
+                }
+                if isRoot, newObjectID != 0 {
+                    createdRootObjectIDs.append(newObjectID)
                 }
 
                 doneBytes += fileBytes
@@ -741,15 +811,34 @@ final class MTPViewModel: ObservableObject {
 
             do {
                 for root in nodes.sorted(by: { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }) {
-                    try uploadNode(root, remoteParent: parentId)
+                    try uploadNode(root, remoteParent: parentId, isRoot: true)
+                    if mtp_upload_cancel_requested() != 0 {
+                        throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: "上传已取消"])
+                    }
                 }
             } catch {
                 mtp_upload_progress_end()
+                let isCancelled = (error as NSError).code == -2 || mtp_upload_cancel_requested() != 0
+                if isCancelled {
+                    for objectID in createdRootObjectIDs.reversed() {
+                        var deleteErr: UnsafeMutablePointer<CChar>?
+                        _ = queue.sync {
+                            mtp_delete_object(deviceIndex, objectID, &deleteErr)
+                        }
+                        if let deleteErr { mtp_free_string(deleteErr) }
+                    }
+                }
                 Task { @MainActor [weak self] in
                     self?.isUploading = false
+                    self?.isUploadCancelling = false
                     self?.uploadProgress = 0
                     self?.uploadProgressText = ""
-                    self?.errorMessage = error.localizedDescription
+                    if isCancelled {
+                        self?.errorMessage = nil
+                        self?.refreshCurrentDirectory()
+                    } else {
+                        self?.errorMessage = error.localizedDescription
+                    }
                 }
                 return
             }
@@ -757,6 +846,7 @@ final class MTPViewModel: ObservableObject {
             mtp_upload_progress_end()
             Task { @MainActor [weak self] in
                 self?.isUploading = false
+                self?.isUploadCancelling = false
                 self?.uploadProgress = 1
                 self?.uploadProgressText = ""
                 self?.refreshCurrentDirectory()
@@ -801,6 +891,20 @@ final class MTPViewModel: ObservableObject {
     func download(entry: RemoteEntry) {
         guard let device = selectedDevice else { return }
         download(entry: entry, on: device)
+    }
+
+    func cancelUpload() {
+        guard isUploading, !isUploadCancelling else { return }
+        isUploadCancelling = true
+        uploadProgressText = "正在取消上传（等待当前文件完成）..."
+        mtp_upload_cancel_request()
+    }
+
+    func cancelDownload() {
+        guard isDownloading, !isDownloadCancelling else { return }
+        isDownloadCancelling = true
+        downloadProgressText = "正在取消下载（等待当前文件完成）..."
+        mtp_download_cancel_request()
     }
 
     private func download(entry: RemoteEntry, on device: DeviceInfo) {
@@ -855,6 +959,9 @@ final class MTPViewModel: ObservableObject {
             }
 
             func downloadFile(_ file: RemoteEntry, to localURL: URL, doneBytes: inout UInt64, shouldShowProgress: Bool) throws {
+                if mtp_download_cancel_requested() != 0 {
+                    throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: "下载已取消"])
+                }
                 if shouldShowProgress {
                     mtp_download_progress_set_downloaded(doneBytes)
                 }
@@ -873,9 +980,15 @@ final class MTPViewModel: ObservableObject {
                 if shouldShowProgress {
                     mtp_download_progress_set_downloaded(doneBytes)
                 }
+                if mtp_download_cancel_requested() != 0 {
+                    throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: "下载已取消"])
+                }
             }
 
             func exportFolder(_ folder: RemoteEntry, to localURL: URL, doneBytes: inout UInt64, shouldShowProgress: Bool) throws {
+                if mtp_download_cancel_requested() != 0 {
+                    throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: "下载已取消"])
+                }
                 let children = try listEntries(storageID: folder.storageId, parentID: folder.id)
                 try FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
                 for child in children {
@@ -884,6 +997,9 @@ final class MTPViewModel: ObservableObject {
                         try exportFolder(child, to: childURL, doneBytes: &doneBytes, shouldShowProgress: shouldShowProgress)
                     } else {
                         try downloadFile(child, to: childURL, doneBytes: &doneBytes, shouldShowProgress: shouldShowProgress)
+                    }
+                    if mtp_download_cancel_requested() != 0 {
+                        throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: "下载已取消"])
                     }
                 }
             }
@@ -903,6 +1019,9 @@ final class MTPViewModel: ObservableObject {
                 } else {
                     try downloadFile(entry, to: destination, doneBytes: &doneBytes, shouldShowProgress: shouldShowProgress)
                 }
+                if mtp_download_cancel_requested() != 0 {
+                    throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: "下载已取消"])
+                }
 
                 if shouldShowProgress {
                     Task { @MainActor [weak self] in
@@ -910,11 +1029,20 @@ final class MTPViewModel: ObservableObject {
                     }
                 }
             } catch {
+                let isCancelled = (error as NSError).code == -2 || mtp_download_cancel_requested() != 0
+                if isCancelled {
+                    try? FileManager.default.removeItem(at: destination)
+                }
                 Task { @MainActor [weak self] in
                     if self?.isDownloading == true {
                         self?.endDownloadProgress(success: false)
                     }
-                    self?.errorMessage = error.localizedDescription
+                    self?.isDownloadCancelling = false
+                    if isCancelled {
+                        self?.errorMessage = nil
+                    } else {
+                        self?.errorMessage = error.localizedDescription
+                    }
                 }
             }
         }
@@ -1035,6 +1163,7 @@ final class MTPViewModel: ObservableObject {
     @MainActor
     private func beginDownloadProgress(totalBytes: UInt64, blocking: Bool) {
         isDownloading = true
+        isDownloadCancelling = false
         isDownloadBlocking = blocking
         downloadProgress = 0
         downloadProgressText = "准备下载..."
@@ -1048,6 +1177,7 @@ final class MTPViewModel: ObservableObject {
     private func endDownloadProgress(success: Bool) {
         mtp_download_progress_end()
         isDownloading = false
+        isDownloadCancelling = false
         isDownloadBlocking = false
         downloadProgressText = ""
         downloadProgress = success ? 1 : 0
