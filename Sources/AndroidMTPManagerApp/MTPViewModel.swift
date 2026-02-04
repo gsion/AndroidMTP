@@ -384,6 +384,12 @@ final class MTPViewModel: ObservableObject {
             : LocalizationCenter.shared.text("普通文件", "Regular files")
     }
 
+    var hiddenFilesToggleToolbarTitle: String {
+        showHiddenFiles
+            ? LocalizationCenter.shared.text("所有", "All")
+            : LocalizationCenter.shared.text("普通", "Regular")
+    }
+
     var hiddenFilesToggleIcon: String {
         showHiddenFiles ? "eye" : "eye.slash"
     }

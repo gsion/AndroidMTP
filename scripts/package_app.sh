@@ -7,6 +7,7 @@ cd "$ROOT_DIR"
 APP_NAME="AndroidMTPManager"
 BUNDLE_ID="net.gsion.mtp"
 BUILD_DIR="$ROOT_DIR/.build/release"
+APPLE_BUILD_DIR="$ROOT_DIR/.build/apple/Products/Release"
 DIST_DIR="$ROOT_DIR/dist"
 APP_DIR="$DIST_DIR/${APP_NAME}.app"
 MACOS_DIR="$APP_DIR/Contents/MacOS"
@@ -15,14 +16,24 @@ RESOURCES_DIR="$APP_DIR/Contents/Resources"
 PLIST_PATH="$APP_DIR/Contents/Info.plist"
 ICON_SOURCE_PNG="$ROOT_DIR/iCon.png"
 ICON_NAME="AppIcon"
+UNIVERSAL_BUILD="${UNIVERSAL_BUILD:-1}"
 
 mkdir -p "$DIST_DIR"
 rm -rf "$APP_DIR"
 
-swift build -c release
+if [[ "$UNIVERSAL_BUILD" == "1" ]]; then
+    bash "$ROOT_DIR/scripts/prepare_universal_libs.sh"
+    swift build -c release --arch arm64 --arch x86_64
+else
+    swift build -c release
+fi
 
 mkdir -p "$MACOS_DIR" "$FRAMEWORKS_DIR" "$RESOURCES_DIR"
-cp "$BUILD_DIR/$APP_NAME" "$MACOS_DIR/$APP_NAME"
+if [[ -f "$APPLE_BUILD_DIR/$APP_NAME" ]]; then
+    cp "$APPLE_BUILD_DIR/$APP_NAME" "$MACOS_DIR/$APP_NAME"
+else
+    cp "$BUILD_DIR/$APP_NAME" "$MACOS_DIR/$APP_NAME"
+fi
 
 cp "$ROOT_DIR/Vendor/libmtp/lib/libmtp.9.dylib" "$FRAMEWORKS_DIR/libmtp.9.dylib"
 cp "$ROOT_DIR/Vendor/libmtp/lib/libusb-1.0.0.dylib" "$FRAMEWORKS_DIR/libusb-1.0.0.dylib"
@@ -38,9 +49,9 @@ install_name_tool -change "/usr/local/opt/libmtp/lib/libmtp.9.dylib" "@rpath/lib
 install_name_tool -change "/opt/homebrew/opt/libusb/lib/libusb-1.0.0.dylib" "@rpath/libusb-1.0.0.dylib" "$MACOS_DIR/$APP_NAME" || true
 install_name_tool -change "/usr/local/opt/libusb/lib/libusb-1.0.0.dylib" "@rpath/libusb-1.0.0.dylib" "$MACOS_DIR/$APP_NAME" || true
 
-if ! otool -l "$MACOS_DIR/$APP_NAME" | grep -Fq "@executable_path/../Frameworks"; then
-    install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS_DIR/$APP_NAME"
-fi
+# Universal binary may already contain this rpath in one or both slices.
+# Keep packaging resilient by ignoring duplicate-rpath errors.
+install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS_DIR/$APP_NAME" 2>/dev/null || true
 
 if [[ -f "$ICON_SOURCE_PNG" ]]; then
     ICONSET_DIR="$(mktemp -d)/${ICON_NAME}.iconset"

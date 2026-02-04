@@ -8,12 +8,28 @@ struct ContentView: View {
     @FocusState private var renamingFieldID: UInt32?
     @FocusState private var listFocused: Bool
     @State private var hoveredSortKey: FileSortKey?
+    @State private var windowWidth: CGFloat = 1200
     private let typeColumnWidth: CGFloat = 90
     private let dateColumnWidth: CGFloat = 190
     private let sizeColumnWidth: CGFloat = 120
 
     private func t(_ zh: String, _ en: String) -> String {
         i18n.text(zh, en)
+    }
+
+    @ViewBuilder
+    private func toolbarLabel(_ title: String, systemImage: String) -> some View {
+        if compactToolbarMode {
+            Image(systemName: systemImage)
+        } else {
+            Label(title, systemImage: systemImage)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+    }
+
+    private var compactToolbarMode: Bool {
+        windowWidth < 1180
     }
 
     var body: some View {
@@ -94,6 +110,15 @@ struct ContentView: View {
         .onChange(of: i18n.language) { _ in
             model.refreshLocalizedTexts()
         }
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { windowWidth = proxy.size.width }
+                    .onChange(of: proxy.size.width) { width in
+                        windowWidth = width
+                    }
+            }
+        )
     }
 
     private var connectDeviceView: some View {
@@ -254,11 +279,11 @@ struct ContentView: View {
     private var toolbar: some View {
         HStack(spacing: 8) {
             HStack(spacing: 2) {
-                Button { model.goUp() } label: { Label(t("返回", "Back"), systemImage: "chevron.left") }
+                Button { model.goUp() } label: { toolbarLabel(t("返回", "Back"), systemImage: "chevron.left") }
                     .keyboardShortcut(.upArrow, modifiers: [.command])
                     .disabled(!model.canGoUp)
                     .help(t("返回", "Back"))
-                Button { model.refreshCurrentDirectory() } label: { Label(t("刷新", "Refresh"), systemImage: "arrow.clockwise") }
+                Button { model.refreshCurrentDirectory() } label: { toolbarLabel(t("刷新", "Refresh"), systemImage: "arrow.clockwise") }
                     .help(t("刷新", "Refresh"))
             }
             .padding(3)
@@ -268,16 +293,16 @@ struct ContentView: View {
             )
 
             HStack(spacing: 2) {
-                Button { model.openOrDownloadSelected() } label: { Label(t("打开", "Open"), systemImage: "folder") }
+                Button { model.openOrDownloadSelected() } label: { toolbarLabel(t("打开", "Open"), systemImage: "folder") }
                     .disabled(model.selectedEntry == nil)
                     .keyboardShortcut(.downArrow, modifiers: [.command])
                     .help(t("打开", "Open"))
-                Button { model.uploadFile() } label: { Label(t("上传", "Upload"), systemImage: "square.and.arrow.up") }
+                Button { model.uploadFile() } label: { toolbarLabel(t("上传", "Upload"), systemImage: "square.and.arrow.up") }
                     .help(t("上传", "Upload"))
-                Button { model.downloadSelected() } label: { Label(t("下载", "Download"), systemImage: "square.and.arrow.down") }
+                Button { model.downloadSelected() } label: { toolbarLabel(t("下载", "Download"), systemImage: "square.and.arrow.down") }
                     .disabled(model.selectedEntry == nil || (model.selectedEntry.map { !model.canDownload($0) } ?? true))
                     .help(t("下载", "Download"))
-                Button { model.toggleHiddenFiles() } label: { Label(model.hiddenFilesToggleTitle, systemImage: model.hiddenFilesToggleIcon) }
+                Button { model.toggleHiddenFiles() } label: { toolbarLabel(model.hiddenFilesToggleToolbarTitle, systemImage: model.hiddenFilesToggleIcon) }
                     .help(model.hiddenFilesToggleTitle)
             }
             .padding(3)
@@ -287,11 +312,11 @@ struct ContentView: View {
             )
 
             HStack(spacing: 2) {
-                Button { model.startRenameSelected() } label: { Label(t("重命名", "Rename"), systemImage: "pencil") }
+                Button { model.startRenameSelected() } label: { toolbarLabel(t("重命名", "Rename"), systemImage: "pencil") }
                     .disabled(model.selectedEntry == nil)
                     .keyboardShortcut(.return, modifiers: [])
                     .help(t("重命名", "Rename"))
-                Button(role: .destructive) { model.deleteSelected() } label: { Label(t("删除", "Delete"), systemImage: "trash") }
+                Button(role: .destructive) { model.deleteSelected() } label: { toolbarLabel(t("删除", "Delete"), systemImage: "trash") }
                     .disabled(model.selectedEntry == nil)
                     .help(t("删除", "Delete"))
             }
@@ -349,8 +374,10 @@ struct ContentView: View {
             } label: {
                 HStack(spacing: 4) {
                     Text("🇨🇳")
-                    Text("中文")
-                        .font(.caption)
+                    if !compactToolbarMode {
+                        Text("中文")
+                            .font(.caption)
+                    }
                 }
                     .frame(height: 28)
                     .padding(.horizontal, 6)
@@ -367,8 +394,10 @@ struct ContentView: View {
             } label: {
                 HStack(spacing: 4) {
                     Text("🇺🇸")
-                    Text("EN")
-                        .font(.caption)
+                    if !compactToolbarMode {
+                        Text("EN")
+                            .font(.caption)
+                    }
                 }
                     .frame(height: 28)
                     .padding(.horizontal, 6)
