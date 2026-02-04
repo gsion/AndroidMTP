@@ -1,8 +1,22 @@
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var model: MTPViewModel?
+    private var isHandlingTermination = false
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model else { return .terminateNow }
+        if isHandlingTermination { return .terminateLater }
+
+        isHandlingTermination = true
+        model.shutdownMTPAndExit {
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 }
 
@@ -17,6 +31,7 @@ struct AndroidMTPManagerApp: App {
                 .environmentObject(model)
                 .frame(minWidth: 980, minHeight: 620)
                 .onAppear { model.refreshDevices() }
+                .onAppear { appDelegate.model = model }
         }
     }
 }

@@ -118,11 +118,33 @@ final class MTPViewModel: ObservableObject {
     @Published var downloadBytesTotal: UInt64 = 0
     @Published var isMTPBusyBlocked = false
     @Published var mtpBusyMessage = ""
+    @Published var isTerminating = false
+    @Published var showConnectDeviceOnly = false
+    @Published var connectOnlyMessage = "未检测到 MTP 设备，请解锁手机并将 USB 用途切换到“文件传输”。"
 
     private var navigationStack: [UInt32] = [0xFFFF_FFFF]
     private var previewRequestID: UInt64 = 0
     private var previewTempURL: URL?
     private var thumbnailLoading: Set<UInt32> = []
+    private var terminationInProgress = false
+
+    func shutdownMTPAndExit(_ completion: @escaping () -> Void) {
+        if terminationInProgress {
+            completion()
+            return
+        }
+        terminationInProgress = true
+        isTerminating = true
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.mtpQueue.sync {
+                mtp_reset_session()
+            }
+            DispatchQueue.main.async {
+                completion()
+            }
+        }
+    }
 
     func refreshDevices() {
         runBusy {
@@ -131,6 +153,7 @@ final class MTPViewModel: ObservableObject {
                 mtp_list_devices(jsonOut, errOut)
             }
             clearMTPBusyBlocked()
+            showConnectDeviceOnly = false
 
             let decoded = try JSONDecoder().decode([DeviceInfo].self, from: Data(raw.utf8))
             if decoded.isEmpty {
@@ -138,6 +161,8 @@ final class MTPViewModel: ObservableObject {
                 entries = []
                 selectedDevice = nil
                 selectedStorage = nil
+                showConnectDeviceOnly = true
+                connectOnlyMessage = "未检测到 MTP 设备，请解锁手机并将 USB 用途切换到“文件传输”。"
                 return
             }
 
@@ -151,6 +176,12 @@ final class MTPViewModel: ObservableObject {
                 if selectedStorage == nil || !selectedDevice.storages.contains(selectedStorage!) {
                     selectedStorage = selectedDevice.storages.first
                 }
+            }
+            if selectedStorage == nil {
+                entries = []
+                showConnectDeviceOnly = true
+                connectOnlyMessage = "已检测到设备，但未检测到可用存储。请在手机上允许文件访问。"
+                return
             }
 
             self.navigationStack = [self.rootObjectID]
@@ -174,8 +205,13 @@ final class MTPViewModel: ObservableObject {
     func refreshEntries() throws {
         guard let device = selectedDevice, let storage = selectedStorage else {
             entries = []
+            showConnectDeviceOnly = true
+            connectOnlyMessage = selectedDevice == nil
+                ? "未检测到 MTP 设备，请解锁手机并将 USB 用途切换到“文件传输”。"
+                : "已检测到设备，但未检测到可用存储。请在手机上允许文件访问。"
             return
         }
+        showConnectDeviceOnly = false
 
         let raw = try callJSON { jsonOut, errOut in
             mtp_list_entries(Int32(device.index), storage.id, currentParentId, jsonOut, errOut)
@@ -571,6 +607,14 @@ final class MTPViewModel: ObservableObject {
                 isMTPBusyBlocked = true
                 mtpBusyMessage = "检测到 MTP 可能被其他应用占用，请关闭 Android File Transfer / OpenMTP / 其他 MTP 工具后重试。"
                 errorMessage = nil
+            } else if isNoDeviceError(message) {
+                showConnectDeviceOnly = true
+                devices = []
+                entries = []
+                selectedDevice = nil
+                selectedStorage = nil
+                connectOnlyMessage = "未检测到 MTP 设备，请解锁手机并将 USB 用途切换到“文件传输”。"
+                errorMessage = nil
             } else {
                 errorMessage = message
             }
@@ -591,6 +635,16 @@ final class MTPViewModel: ObservableObject {
             "设备被占用",
             "Resource busy",
             "busy"
+        ]
+        return patterns.contains { message.localizedCaseInsensitiveContains($0) }
+    }
+
+    private func isNoDeviceError(_ message: String) -> Bool {
+        let patterns = [
+            "未检测到 MTP 设备",
+            "请确认手机已解锁并启用文件传输模式",
+            "No MTP devices",
+            "读取设备存储信息失败"
         ]
         return patterns.contains { message.localizedCaseInsensitiveContains($0) }
     }

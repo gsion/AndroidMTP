@@ -7,67 +7,96 @@ struct ContentView: View {
     @FocusState private var renamingFieldID: UInt32?
 
     var body: some View {
-        NavigationSplitView {
-            sidebar
-        } detail: {
-            Group {
-                if model.isMTPBusyBlocked {
-                    mtpBusyView
-                } else if model.isUploading {
-                    uploadingView
-                } else if model.isDownloading {
-                    downloadingView
-                } else {
-                    VStack(spacing: 0) {
-                        toolbar
-                        Divider()
-                        breadcrumbBar
-                        Divider()
-                        if showPreviewPane {
-                            HSplitView {
-                                VStack(spacing: 0) {
-                                    listHeader
-                                    fileList
-                                }
-                                previewPane
-                                    .frame(minWidth: 260, idealWidth: 320, maxWidth: 420)
-                            }
+        Group {
+            if model.showConnectDeviceOnly {
+                connectDeviceView
+            } else {
+                NavigationSplitView {
+                    sidebar
+                } detail: {
+                    Group {
+                        if model.isTerminating {
+                            terminatingView
+                        } else if model.isMTPBusyBlocked {
+                            mtpBusyView
+                        } else if model.isUploading {
+                            uploadingView
+                        } else if model.isDownloading {
+                            downloadingView
                         } else {
                             VStack(spacing: 0) {
-                                listHeader
-                                fileList
-                            }
-                        }
-                        Divider()
-                        transferProgressBar
-                        Divider()
-                        statusBar
-                    }
-                    .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTargeted, perform: handleFileDrop(providers:))
-                    .overlay {
-                        if isDropTargeted {
-                            RoundedRectangle(cornerRadius: 10)
-                                .strokeBorder(.blue, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
-                                .background(Color.blue.opacity(0.08))
-                                .padding(12)
-                                .overlay {
-                                    Text("拖拽文件到这里，上传到当前目录")
-                                        .font(.headline)
-                                        .foregroundStyle(.blue)
+                                toolbar
+                                Divider()
+                                breadcrumbBar
+                                Divider()
+                                if showPreviewPane {
+                                    HSplitView {
+                                        VStack(spacing: 0) {
+                                            listHeader
+                                            fileList
+                                        }
+                                        previewPane
+                                            .frame(minWidth: 260, idealWidth: 320, maxWidth: 420)
+                                    }
+                                } else {
+                                    VStack(spacing: 0) {
+                                        listHeader
+                                        fileList
+                                    }
                                 }
-                        }
-                    }
-                    .overlay {
-                        if model.isBusy {
-                            ProgressView("处理中...")
-                                .padding(12)
-                                .background(.thinMaterial)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                Divider()
+                                transferProgressBar
+                                Divider()
+                                statusBar
+                            }
+                            .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTargeted, perform: handleFileDrop(providers:))
+                            .overlay {
+                                if isDropTargeted {
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .strokeBorder(.blue, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                                        .background(Color.blue.opacity(0.08))
+                                        .padding(12)
+                                        .overlay {
+                                            Text("拖拽文件到这里，上传到当前目录")
+                                                .font(.headline)
+                                                .foregroundStyle(.blue)
+                                        }
+                                }
+                            }
+                            .overlay {
+                                if model.isBusy {
+                                    ProgressView("处理中...")
+                                        .padding(12)
+                                        .background(.thinMaterial)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    private var connectDeviceView: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Image(systemName: "externaldrive.badge.questionmark")
+                .font(.system(size: 40))
+                .foregroundStyle(.secondary)
+            Text("请连接设备")
+                .font(.title2.weight(.semibold))
+            Text(model.connectOnlyMessage)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 560)
+            Button("刷新连接") {
+                model.refreshDevices()
+            }
+            .buttonStyle(.borderedProminent)
+            Spacer()
+        }
+        .padding(24)
     }
 
     private var mtpBusyView: some View {
@@ -86,6 +115,20 @@ struct ContentView: View {
                 model.retryMTPConnection()
             }
             .buttonStyle(.borderedProminent)
+            Spacer()
+        }
+        .padding(24)
+    }
+
+    private var terminatingView: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            ProgressView()
+                .controlSize(.large)
+            Text("应用正在退出")
+                .font(.title3.weight(.semibold))
+            Text("正在关闭 MTP 连接，请稍候...")
+                .foregroundStyle(.secondary)
             Spacer()
         }
         .padding(24)
@@ -420,13 +463,20 @@ struct ContentView: View {
     }
 
     private var statusBar: some View {
-        HStack {
-            Text("\(model.entries.count) 项")
-                .foregroundStyle(.secondary)
-            Spacer()
-            if let storage = model.selectedStorage {
-                Text("可用: \(ByteCountFormatter.string(fromByteCount: Int64(storage.freeSpace), countStyle: .file))")
+        VStack(spacing: 6) {
+            HStack {
+                Text("\(model.entries.count) 项")
                     .foregroundStyle(.secondary)
+                Spacer()
+                if let storage = model.selectedStorage {
+                    Text("可用 \(ByteCountFormatter.string(fromByteCount: Int64(storage.freeSpace), countStyle: .file)) / 总计 \(ByteCountFormatter.string(fromByteCount: Int64(storage.maxCapacity), countStyle: .file))")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let storage = model.selectedStorage, storage.maxCapacity > 0 {
+                let used = storage.maxCapacity >= storage.freeSpace ? (storage.maxCapacity - storage.freeSpace) : 0
+                ProgressView(value: Double(used), total: Double(storage.maxCapacity))
+                    .progressViewStyle(.linear)
             }
         }
         .font(.caption)
