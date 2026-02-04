@@ -79,6 +79,7 @@ enum RowDensity: String, CaseIterable, Identifiable {
     case compact
     case normal
     case large
+    case xlarge
 
     var id: String { rawValue }
     var title: String {
@@ -87,6 +88,7 @@ enum RowDensity: String, CaseIterable, Identifiable {
         case .compact: return i18n.text("紧凑", "Compact")
         case .normal: return i18n.text("标准", "Normal")
         case .large: return i18n.text("宽松", "Large")
+        case .xlarge: return i18n.text("超大", "Extra Large")
         }
     }
     var rowHeight: CGFloat {
@@ -94,6 +96,7 @@ enum RowDensity: String, CaseIterable, Identifiable {
         case .compact: return 34
         case .normal: return 52
         case .large: return 72
+        case .xlarge: return 92
         }
     }
     var imageIconSize: CGFloat {
@@ -101,6 +104,7 @@ enum RowDensity: String, CaseIterable, Identifiable {
         case .compact: return 20
         case .normal: return 32
         case .large: return 44
+        case .xlarge: return 56
         }
     }
 }
@@ -127,7 +131,7 @@ final class MTPViewModel: ObservableObject {
     @Published var previewName: String?
     @Published var sortKey: FileSortKey = .name
     @Published var sortAscending = true
-    @Published var rowDensity: RowDensity = .normal
+    @Published var rowDensity: RowDensity = .compact
     @Published var thumbnailCache: [UInt32: NSImage] = [:]
     @Published var isUploading = false
     @Published var uploadProgress: Double = 0
@@ -161,6 +165,9 @@ final class MTPViewModel: ObservableObject {
     private var pendingSelectionID: UInt32?
     private var pendingSelectionName: String?
     private var lastVisitedFolderByParent: [UInt32: UInt32] = [:]
+    private var lastTappedEntryID: UInt32?
+    private var lastTapTime = Date.distantPast
+    private let doubleTapThreshold: TimeInterval = 0.6
     @Published private var clipboardEntry: ClipboardEntry?
     @Published var hasClipboardEntry = false
     @Published var clipboardPendingText: String?
@@ -386,6 +393,25 @@ final class MTPViewModel: ObservableObject {
         runBusy {
             try refreshEntries()
         }
+    }
+
+    func handlePrimaryTap(on entry: RemoteEntry) {
+        let now = Date()
+        let isDoubleTap = (lastTappedEntryID == entry.id) && (now.timeIntervalSince(lastTapTime) <= doubleTapThreshold)
+        lastTappedEntryID = entry.id
+        lastTapTime = now
+
+        if isDoubleTap {
+            if entry.isFolder {
+                openFolder(entry)
+            } else {
+                download(entry: entry)
+            }
+            lastTappedEntryID = nil
+            lastTapTime = .distantPast
+            return
+        }
+        selectEntry(entry)
     }
 
     func selectionChanged() {

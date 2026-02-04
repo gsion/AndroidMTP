@@ -254,35 +254,90 @@ struct ContentView: View {
 
     private var toolbar: some View {
         HStack(spacing: 8) {
-            Button { model.goUp() } label: { Label(t("返回", "Back"), systemImage: "chevron.left") }
-                .keyboardShortcut(.upArrow, modifiers: [.command])
-            Button { model.refreshCurrentDirectory() } label: { Label(t("刷新", "Refresh"), systemImage: "arrow.clockwise") }
-            Divider().frame(height: 14)
-            Button { model.openOrDownloadSelected() } label: { Label(t("打开", "Open"), systemImage: "folder") }
-                .disabled(model.selectedEntry == nil)
-                .keyboardShortcut(.downArrow, modifiers: [.command])
-            Button { model.uploadFile() } label: { Label(t("上传", "Upload"), systemImage: "square.and.arrow.up") }
-            Button { model.downloadSelected() } label: { Label(t("下载", "Download"), systemImage: "square.and.arrow.down") }
-                .disabled(model.selectedEntry == nil)
-            Button { model.startRenameSelected() } label: { Label(t("重命名", "Rename"), systemImage: "pencil") }
-                .disabled(model.selectedEntry == nil)
-                .keyboardShortcut(.return, modifiers: [])
-            Button(role: .destructive) { model.deleteSelected() } label: { Label(t("删除", "Delete"), systemImage: "trash") }
-                .disabled(model.selectedEntry == nil)
-            Picker("", selection: $model.rowDensity) {
-                Text(t("紧凑", "Compact")).tag(RowDensity.compact)
-                Text(t("标准", "Normal")).tag(RowDensity.normal)
-                Text(t("宽松", "Large")).tag(RowDensity.large)
+            HStack(spacing: 2) {
+                Button { model.goUp() } label: { Label(t("返回", "Back"), systemImage: "chevron.left") }
+                    .keyboardShortcut(.upArrow, modifiers: [.command])
+                    .help(t("返回", "Back"))
+                Button { model.refreshCurrentDirectory() } label: { Label(t("刷新", "Refresh"), systemImage: "arrow.clockwise") }
+                    .help(t("刷新", "Refresh"))
             }
-            .pickerStyle(.segmented)
-            .frame(width: 220)
-            .labelsHidden()
+            .padding(3)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.secondary.opacity(0.10))
+            )
+
+            HStack(spacing: 2) {
+                Button { model.openOrDownloadSelected() } label: { Label(t("打开", "Open"), systemImage: "folder") }
+                    .disabled(model.selectedEntry == nil)
+                    .keyboardShortcut(.downArrow, modifiers: [.command])
+                    .help(t("打开", "Open"))
+                Button { model.uploadFile() } label: { Label(t("上传", "Upload"), systemImage: "square.and.arrow.up") }
+                    .help(t("上传", "Upload"))
+                Button { model.downloadSelected() } label: { Label(t("下载", "Download"), systemImage: "square.and.arrow.down") }
+                    .disabled(model.selectedEntry == nil)
+                    .help(t("下载", "Download"))
+            }
+            .padding(3)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.secondary.opacity(0.10))
+            )
+
+            HStack(spacing: 2) {
+                Button { model.startRenameSelected() } label: { Label(t("重命名", "Rename"), systemImage: "pencil") }
+                    .disabled(model.selectedEntry == nil)
+                    .keyboardShortcut(.return, modifiers: [])
+                    .help(t("重命名", "Rename"))
+                Button(role: .destructive) { model.deleteSelected() } label: { Label(t("删除", "Delete"), systemImage: "trash") }
+                    .disabled(model.selectedEntry == nil)
+                    .help(t("删除", "Delete"))
+            }
+            .padding(3)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.secondary.opacity(0.10))
+            )
+
+            HStack(spacing: 6) {
+                Image(systemName: "line.3.horizontal.decrease")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Slider(value: rowDensitySliderValue, in: 0...3, step: 1)
+                    .frame(width: 150)
+                Image(systemName: "line.3.horizontal")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
             Spacer()
             languageSwitcher
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(FinderToolbarButtonStyle())
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
+        .background(.ultraThinMaterial)
+    }
+
+    private var rowDensitySliderValue: Binding<Double> {
+        Binding<Double>(
+            get: {
+                switch model.rowDensity {
+                case .compact: return 0
+                case .normal: return 1
+                case .large: return 2
+                case .xlarge: return 3
+                }
+            },
+            set: { value in
+                switch Int(value.rounded()) {
+                case 0: model.rowDensity = .compact
+                case 1: model.rowDensity = .normal
+                case 2: model.rowDensity = .large
+                default: model.rowDensity = .xlarge
+                }
+            }
+        )
     }
 
     private var languageSwitcher: some View {
@@ -290,9 +345,13 @@ struct ContentView: View {
             Button {
                 i18n.setLanguage(.zh)
             } label: {
-                Text("🇨🇳")
-                    .font(.system(size: 17))
-                    .frame(width: 28, height: 28)
+                HStack(spacing: 4) {
+                    Text("🇨🇳")
+                    Text("中文")
+                        .font(.caption)
+                }
+                    .frame(height: 28)
+                    .padding(.horizontal, 6)
                     .background((i18n.language == .zh ? Color.accentColor.opacity(0.14) : Color.gray.opacity(0.12)))
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .saturation(i18n.language == .zh ? 1 : 0)
@@ -304,9 +363,13 @@ struct ContentView: View {
             Button {
                 i18n.setLanguage(.en)
             } label: {
-                Text("🇺🇸")
-                    .font(.system(size: 17))
-                    .frame(width: 28, height: 28)
+                HStack(spacing: 4) {
+                    Text("🇺🇸")
+                    Text("EN")
+                        .font(.caption)
+                }
+                    .frame(height: 28)
+                    .padding(.horizontal, 6)
                     .background((i18n.language == .en ? Color.accentColor.opacity(0.14) : Color.gray.opacity(0.12)))
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .saturation(i18n.language == .en ? 1 : 0)
@@ -412,16 +475,9 @@ struct ContentView: View {
                         onDragProvider: { model.dragProvider(for: item) },
                         onTap: {
                             listFocused = true
-                            model.selectEntry(item)
+                            model.handlePrimaryTap(on: item)
                             if model.renamingEntryID != nil, model.renamingEntryID != item.id {
                                 model.cancelRename()
-                            }
-                        },
-                        onDoubleTap: {
-                            if item.isFolder {
-                                model.openFolder(item)
-                            } else {
-                                model.download(entry: item)
                             }
                         }
                     ))
@@ -895,7 +951,6 @@ private struct RowInteractionModifier: ViewModifier {
     let isEditingRow: Bool
     let onDragProvider: () -> NSItemProvider
     let onTap: () -> Void
-    let onDoubleTap: () -> Void
 
     func body(content: Content) -> some View {
         if isEditingRow {
@@ -904,7 +959,59 @@ private struct RowInteractionModifier: ViewModifier {
             content
                 .onDrag { onDragProvider() }
                 .onTapGesture { onTap() }
-                .simultaneousGesture(TapGesture(count: 2).onEnded { onDoubleTap() })
+        }
+    }
+}
+
+private struct FinderToolbarButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        FinderToolbarButton(configuration: configuration)
+    }
+
+    private struct FinderToolbarButton: View {
+        let configuration: ButtonStyle.Configuration
+        @State private var isHovered = false
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            configuration.label
+                .font(.callout)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(backgroundColor)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .onHover { hovering in
+                    isHovered = hovering
+                }
+                .foregroundStyle(foregroundColor)
+                .opacity(overallOpacity)
+                .scaleEffect(configuration.isPressed && isEnabled ? 0.98 : 1.0)
+        }
+
+        private var backgroundColor: Color {
+            if !isEnabled {
+                return Color.gray.opacity(0.12)
+            }
+            if configuration.role == .destructive {
+                if configuration.isPressed { return Color.red.opacity(0.22) }
+                if isHovered { return Color.red.opacity(0.14) }
+                return Color.clear
+            }
+            if configuration.isPressed { return Color.secondary.opacity(0.22) }
+            if isHovered { return Color.secondary.opacity(0.14) }
+            return Color.clear
+        }
+
+        private var foregroundColor: Color {
+            if !isEnabled { return .gray }
+            if configuration.role == .destructive { return .red }
+            return .primary
+        }
+
+        private var overallOpacity: Double {
+            if !isEnabled { return 0.45 }
+            return configuration.role == .destructive ? 0.95 : 1.0
         }
     }
 }
