@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import AVKit
 
 struct ContentView: View {
     @EnvironmentObject var model: MTPViewModel
@@ -578,17 +579,23 @@ struct ContentView: View {
         } else if let thumb = model.thumbnailCache[item.id] {
             Image(nsImage: thumb)
                 .resizable()
-                .scaledToFill()
+                .scaledToFit()
                 .frame(width: imageSize, height: imageSize)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color.secondary.opacity(0.12))
+                )
                 .clipShape(RoundedRectangle(cornerRadius: 6))
-        } else if model.isImageFileName(item.name) {
-            Image(systemName: "photo")
+        } else if model.isImageFileName(item.name) || model.isVideoFileName(item.name) || model.isAPKFileName(item.name) {
+            Image(systemName: model.isVideoFileName(item.name) ? "film" : (model.isAPKFileName(item.name) ? "app.badge" : "photo"))
                 .resizable()
                 .scaledToFit()
                 .frame(width: imageSize, height: imageSize)
                 .foregroundStyle(.secondary)
                 .onAppear {
-                    model.requestThumbnailIfNeeded(for: item)
+                    if model.canGenerateThumbnail(for: item) {
+                        model.requestThumbnailIfNeeded(for: item)
+                    }
                 }
         } else {
             Image(systemName: "doc.fill")
@@ -658,6 +665,10 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.bottom, 10)
+            } else if model.previewVideoURL != nil, let player = model.previewPlayer {
+                VideoPreviewPlayerView(player: player)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
             } else if let message = model.previewError {
                 Text(message)
                     .font(.caption)
@@ -822,7 +833,7 @@ struct ContentView: View {
 
     private var showPreviewPane: Bool {
         guard let entry = model.selectedEntry, !entry.isFolder else { return false }
-        return model.isImageFileName(entry.name)
+        return model.isImageFileName(entry.name) || model.isVideoFileName(entry.name)
     }
 
     @ViewBuilder
@@ -984,6 +995,25 @@ struct ContentView: View {
         .opacity(0.001)
         .frame(width: 1, height: 1)
         .allowsHitTesting(false)
+    }
+}
+
+private struct VideoPreviewPlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .floating
+        view.showsFrameSteppingButtons = true
+        view.videoGravity = .resizeAspect
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ nsView: AVPlayerView, context: Context) {
+        if nsView.player !== player {
+            nsView.player = player
+        }
     }
 }
 

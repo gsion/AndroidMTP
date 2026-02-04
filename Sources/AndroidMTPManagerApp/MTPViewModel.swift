@@ -1,4 +1,6 @@
 import AppKit
+import AVKit
+import AVFoundation
 import Darwin
 import Foundation
 import MTPBridge
@@ -114,6 +116,8 @@ final class MTPViewModel: ObservableObject {
     private let rootObjectID: UInt32 = 0xFFFF_FFFF
     private let mtpQueue = DispatchQueue(label: "net.gsion.mtp.serial")
     private let progressDisplayThresholdBytes: UInt64 = 5 * 1024 * 1024
+    private let videoThumbnailMaxBytes: UInt64 = 8 * 1024 * 1024
+    private let apkThumbnailMaxBytes: UInt64 = 25 * 1024 * 1024
 
     @Published var devices: [DeviceInfo] = []
     @Published var selectedDevice: DeviceInfo?
@@ -128,6 +132,8 @@ final class MTPViewModel: ObservableObject {
     @Published var renamingEntryID: UInt32?
     @Published var renameDraft: String = ""
     @Published var previewImage: NSImage?
+    @Published var previewVideoURL: URL?
+    @Published var previewPlayer: AVPlayer?
     @Published var previewError: String?
     @Published var previewName: String?
     @Published var sortKey: FileSortKey = .name
@@ -1310,10 +1316,12 @@ final class MTPViewModel: ObservableObject {
         guard
             let entry,
             !entry.isFolder,
-            isPreviewableImage(name: entry.name),
+            (isPreviewableImage(name: entry.name) || isPreviewableVideo(name: entry.name)),
             let device = selectedDevice
         else {
             previewImage = nil
+            previewPlayer = nil
+            previewVideoURL = nil
             cleanupPreviewTempFile()
             return
         }
@@ -1347,13 +1355,30 @@ final class MTPViewModel: ObservableObject {
                     return
                 }
 
-                if let image = NSImage(contentsOf: tempURL) {
+                if self.isPreviewableImage(name: entry.name) {
+                    if let image = NSImage(contentsOf: tempURL) {
+                        self.cleanupPreviewTempFile()
+                        self.previewTempURL = tempURL
+                        self.previewPlayer = nil
+                        self.previewVideoURL = nil
+                        self.previewImage = image
+                    } else {
+                        self.previewImage = nil
+                        self.previewPlayer = nil
+                        self.previewVideoURL = nil
+                        self.previewError = LocalizationCenter.shared.text("无法解析图片内容", "Unable to parse image data")
+                        try? FileManager.default.removeItem(at: tempURL)
+                    }
+                } else if self.isPreviewableVideo(name: entry.name) {
                     self.cleanupPreviewTempFile()
                     self.previewTempURL = tempURL
-                    self.previewImage = image
+                    self.previewImage = nil
+                    self.previewVideoURL = tempURL
+                    self.previewPlayer = AVPlayer(url: tempURL)
                 } else {
                     self.previewImage = nil
-                    self.previewError = LocalizationCenter.shared.text("无法解析图片内容", "Unable to parse image data")
+                    self.previewPlayer = nil
+                    self.previewVideoURL = nil
                     try? FileManager.default.removeItem(at: tempURL)
                 }
             }
@@ -1365,14 +1390,38 @@ final class MTPViewModel: ObservableObject {
         return ["png", "jpg", "jpeg", "gif", "bmp", "tiff", "heic", "webp"].contains(ext)
     }
 
+    private func isPreviewableVideo(name: String) -> Bool {
+        let ext = URL(fileURLWithPath: name).pathExtension.lowercased()
+        return ["mp4", "mov", "m4v", "avi", "mkv", "webm", "3gp"].contains(ext)
+    }
+
     func isImageFileName(_ name: String) -> Bool {
         isPreviewableImage(name: name)
     }
 
+    func isVideoFileName(_ name: String) -> Bool {
+        isPreviewableVideo(name: name)
+    }
+
+    func isAPKFileName(_ name: String) -> Bool {
+        URL(fileURLWithPath: name).pathExtension.lowercased() == "apk"
+    }
+
+    func canGenerateThumbnail(for entry: RemoteEntry) -> Bool {
+        guard !entry.isFolder else { return false }
+        if isPreviewableImage(name: entry.name) { return true }
+        if isPreviewableVideo(name: entry.name) {
+            return entry.size <= videoThumbnailMaxBytes
+        }
+        if isAPKFileName(entry.name) {
+            return entry.size <= apkThumbnailMaxBytes
+        }
+        return false
+    }
+
     func requestThumbnailIfNeeded(for entry: RemoteEntry) {
         guard
-            !entry.isFolder,
-            isPreviewableImage(name: entry.name),
+            canGenerateThumbnail(for: entry),
             thumbnailCache[entry.id] == nil,
             !thumbnailLoading.contains(entry.id),
             let device = selectedDevice
@@ -1381,6 +1430,9 @@ final class MTPViewModel: ObservableObject {
         thumbnailLoading.insert(entry.id)
         let deviceIndex = Int32(device.index)
         let objectID = entry.id
+        let isImagePreview = isPreviewableImage(name: entry.name)
+        let isVideoPreview = isPreviewableVideo(name: entry.name)
+        let isAPK = isAPKFileName(entry.name)
         let ext = URL(fileURLWithPath: entry.name).pathExtension
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("mtp-thumb-\(UUID().uuidString).\(ext.isEmpty ? "img" : ext)")
@@ -1394,7 +1446,28 @@ final class MTPViewModel: ObservableObject {
             }
             if let errOut { mtp_free_string(errOut) }
 
-            let image = (code == 0) ? NSImage(contentsOf: tempURL) : nil
+            let image: NSImage?
+            if code == 0 {
+                if isImagePreview {
+                    image = NSImage(contentsOf: tempURL)
+                } else if isVideoPreview {
+                    let asset = AVURLAsset(url: tempURL)
+                    let generator = AVAssetImageGenerator(asset: asset)
+                    generator.appliesPreferredTrackTransform = true
+                    let time = CMTime(seconds: 1.0, preferredTimescale: 600)
+                    if let cgImage = try? generator.copyCGImage(at: time, actualTime: nil) {
+                        image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+                    } else {
+                        image = nil
+                    }
+                } else if isAPK {
+                    image = Self.extractAPKIcon(from: tempURL)
+                } else {
+                    image = nil
+                }
+            } else {
+                image = nil
+            }
             try? FileManager.default.removeItem(at: tempURL)
 
             DispatchQueue.main.async {
@@ -1406,7 +1479,96 @@ final class MTPViewModel: ObservableObject {
         }
     }
 
+    nonisolated private static func extractAPKIcon(from apkURL: URL) -> NSImage? {
+        let listData =
+            runProcess("/usr/bin/zipinfo", ["-1", apkURL.path]) ??
+            runProcess("/usr/bin/unzip", ["-Z1", apkURL.path])
+        guard let listData, let listText = String(data: listData, encoding: .utf8) else { return nil }
+
+        let entries = listText
+            .split(whereSeparator: \.isNewline)
+            .map(String.init)
+
+        let candidates = prioritizeAPKIconEntries(entries, maxCount: 120)
+        var bestImage: NSImage?
+        var bestRank: (score: Int, area: Int, squarePenalty: Double)?
+        for entry in candidates {
+            guard let iconData = runProcess("/usr/bin/unzip", ["-p", apkURL.path, entry]) else { continue }
+            guard let image = NSImage(data: iconData) else { continue }
+            let score = iconPriorityScore(entry)
+            let size = image.size
+            let area = max(1, Int(size.width * size.height))
+            let ratio = size.height > 0 ? (size.width / size.height) : 1
+            let squarePenalty = abs(Double(ratio - 1.0))
+            if let rank = bestRank {
+                if score < rank.score ||
+                    (score == rank.score && area > rank.area) ||
+                    (score == rank.score && area == rank.area && squarePenalty < rank.squarePenalty) {
+                    bestRank = (score, area, squarePenalty)
+                    bestImage = image
+                }
+            } else {
+                bestRank = (score, area, squarePenalty)
+                bestImage = image
+            }
+        }
+        return bestImage
+    }
+
+    nonisolated private static func prioritizeAPKIconEntries(_ entries: [String], maxCount: Int) -> [String] {
+        return entries
+            .map { (path: $0, score: iconPriorityScore($0)) }
+            .filter { $0.score < Int.max }
+            .sorted { lhs, rhs in
+                if lhs.score == rhs.score {
+                    return lhs.path.count < rhs.path.count
+                }
+                return lhs.score < rhs.score
+            }
+            .prefix(maxCount)
+            .map(\.path)
+    }
+
+    nonisolated private static func iconPriorityScore(_ path: String) -> Int {
+        let lower = path.lowercased()
+        guard lower.hasPrefix("res/") else { return Int.max }
+        guard lower.hasSuffix(".png") || lower.hasSuffix(".webp") else { return Int.max }
+
+        if lower.contains("/mipmap") && lower.contains("ic_launcher_foreground") { return 0 }
+        if lower.contains("/drawable") && lower.contains("ic_launcher_foreground") { return 1 }
+        if lower.contains("/mipmap") && lower.contains("ic_launcher") && lower.contains("xxxhdpi") { return 2 }
+        if lower.contains("/mipmap") && lower.contains("ic_launcher") && lower.contains("xxhdpi") { return 3 }
+        if lower.contains("/mipmap") && lower.contains("ic_launcher") && lower.contains("xhdpi") { return 4 }
+        if lower.contains("/mipmap") && lower.contains("ic_launcher") { return 5 }
+        if lower.contains("/drawable") && lower.contains("ic_launcher") { return 6 }
+        if lower.contains("launcher") { return 7 }
+        if lower.contains("app_icon") { return 8 }
+        if lower.contains("/mipmap") { return 20 }
+        if lower.contains("/drawable") { return 40 }
+        return Int.max
+    }
+
+    nonisolated private static func runProcess(_ launchPath: String, _ arguments: [String]) -> Data? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: launchPath)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = Pipe()
+        do {
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { return nil }
+            return pipe.fileHandleForReading.readDataToEndOfFile()
+        } catch {
+            return nil
+        }
+    }
+
     private func cleanupPreviewTempFile() {
+        previewPlayer?.pause()
+        previewPlayer = nil
+        previewVideoURL = nil
         if let previewTempURL {
             try? FileManager.default.removeItem(at: previewTempURL)
             self.previewTempURL = nil
