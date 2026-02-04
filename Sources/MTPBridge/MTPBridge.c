@@ -46,6 +46,10 @@ static atomic_ullong g_upload_total = 0;
 static atomic_ullong g_upload_uploaded = 0;
 static atomic_ullong g_upload_base = 0;
 static atomic_int g_upload_active = 0;
+static atomic_ullong g_download_total = 0;
+static atomic_ullong g_download_uploaded = 0;
+static atomic_ullong g_download_base = 0;
+static atomic_int g_download_active = 0;
 
 static void close_device(LIBMTP_mtpdevice_t *device);
 static void invalidate_cached_device(void);
@@ -60,6 +64,19 @@ static int upload_progress_callback(uint64_t const sent, uint64_t const total, v
         overall_uploaded = overall_total;
     }
     atomic_store(&g_upload_uploaded, overall_uploaded);
+    return 0;
+}
+
+static int download_progress_callback(uint64_t const sent, uint64_t const total, void const * const data) {
+    (void)total;
+    (void)data;
+    uint64_t base = atomic_load(&g_download_base);
+    uint64_t overall_total = atomic_load(&g_download_total);
+    uint64_t overall_downloaded = base + sent;
+    if (overall_total > 0 && overall_downloaded > overall_total) {
+        overall_downloaded = overall_total;
+    }
+    atomic_store(&g_download_uploaded, overall_downloaded);
     return 0;
 }
 
@@ -294,6 +311,37 @@ int mtp_upload_progress_get(uint64_t *uploaded_out, uint64_t *total_out, int *ac
     }
     if (active_out) {
         *active_out = atomic_load(&g_upload_active);
+    }
+    return 0;
+}
+
+void mtp_download_progress_begin(uint64_t total_bytes) {
+    atomic_store(&g_download_total, total_bytes);
+    atomic_store(&g_download_uploaded, 0);
+    atomic_store(&g_download_base, 0);
+    atomic_store(&g_download_active, 1);
+}
+
+void mtp_download_progress_set_downloaded(uint64_t downloaded_bytes) {
+    atomic_store(&g_download_base, downloaded_bytes);
+    atomic_store(&g_download_uploaded, downloaded_bytes);
+}
+
+void mtp_download_progress_end(void) {
+    uint64_t total = atomic_load(&g_download_total);
+    atomic_store(&g_download_uploaded, total);
+    atomic_store(&g_download_active, 0);
+}
+
+int mtp_download_progress_get(uint64_t *downloaded_out, uint64_t *total_out, int *active_out) {
+    if (downloaded_out) {
+        *downloaded_out = atomic_load(&g_download_uploaded);
+    }
+    if (total_out) {
+        *total_out = atomic_load(&g_download_total);
+    }
+    if (active_out) {
+        *active_out = atomic_load(&g_download_active);
     }
     return 0;
 }
@@ -584,7 +632,7 @@ int mtp_download_file(int device_index, uint32_t object_id, const char *local_pa
         return -1;
     }
 
-    int ret = LIBMTP_Get_File_To_File(device, object_id, local_path, NULL, NULL);
+    int ret = LIBMTP_Get_File_To_File(device, object_id, local_path, download_progress_callback, NULL);
     close_device(device);
     if (ret != 0) {
         set_error(error_out, "下载失败：%s", local_path);

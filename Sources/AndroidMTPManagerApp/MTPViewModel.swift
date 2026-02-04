@@ -110,6 +110,12 @@ final class MTPViewModel: ObservableObject {
     @Published var uploadProgressText: String = ""
     @Published var uploadBytesSent: UInt64 = 0
     @Published var uploadBytesTotal: UInt64 = 0
+    @Published var isDownloading = false
+    @Published var isDownloadBlocking = false
+    @Published var downloadProgress: Double = 0
+    @Published var downloadProgressText: String = ""
+    @Published var downloadBytesSent: UInt64 = 0
+    @Published var downloadBytesTotal: UInt64 = 0
     @Published var isMTPBusyBlocked = false
     @Published var mtpBusyMessage = ""
 
@@ -519,17 +525,35 @@ final class MTPViewModel: ObservableObject {
 
     private func download(entry: RemoteEntry, on device: DeviceInfo) {
         guard !entry.isFolder else { return }
+        if isDownloading { return }
 
         let panel = NSSavePanel()
         panel.nameFieldStringValue = entry.name
         if panel.runModal() != .OK || panel.url == nil { return }
         let destination = panel.url!
+        let totalBytes = max(UInt64(1), entry.size)
 
-        runBusy {
-            try destination.path.withCString { path in
-                try callNoResult { errOut in
-                    mtp_download_file(Int32(device.index), entry.id, path, errOut)
+        beginDownloadProgress(totalBytes: totalBytes, blocking: true)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            var errOut: UnsafeMutablePointer<CChar>?
+            let code: Int32 = self.mtpQueue.sync {
+                destination.path.withCString { path in
+                    mtp_download_file(Int32(device.index), entry.id, path, &errOut)
                 }
+            }
+            let errorMessage = errOut.map { String(cString: $0) }
+            if let errOut { mtp_free_string(errOut) }
+
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if code != 0 {
+                    self.endDownloadProgress(success: false)
+                    self.errorMessage = errorMessage ?? "下载失败：\(entry.name)"
+                    return
+                }
+                self.endDownloadProgress(success: true)
             }
         }
     }
@@ -594,6 +618,52 @@ final class MTPViewModel: ObservableObject {
                 usleep(120_000)
             }
         }
+    }
+
+    private func startDownloadProgressPolling() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            while true {
+                var sent: UInt64 = 0
+                var total: UInt64 = 0
+                var active: Int32 = 0
+                _ = mtp_download_progress_get(&sent, &total, &active)
+
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.downloadBytesSent = sent
+                    self.downloadBytesTotal = total
+                    if total > 0 {
+                        self.downloadProgress = min(1.0, Double(sent) / Double(total))
+                    } else {
+                        self.downloadProgress = 0
+                    }
+                }
+
+                if active == 0 { break }
+                usleep(120_000)
+            }
+        }
+    }
+
+    @MainActor
+    private func beginDownloadProgress(totalBytes: UInt64, blocking: Bool) {
+        isDownloading = true
+        isDownloadBlocking = blocking
+        downloadProgress = 0
+        downloadProgressText = "准备下载..."
+        downloadBytesSent = 0
+        downloadBytesTotal = totalBytes
+        mtp_download_progress_begin(totalBytes)
+        startDownloadProgressPolling()
+    }
+
+    @MainActor
+    private func endDownloadProgress(success: Bool) {
+        mtp_download_progress_end()
+        isDownloading = false
+        isDownloadBlocking = false
+        downloadProgressText = ""
+        downloadProgress = success ? 1 : 0
     }
 
     func selectEntry(_ entry: RemoteEntry?) {
@@ -777,11 +847,30 @@ final class MTPViewModel: ObservableObject {
                             return try JSONDecoder().decode([RemoteEntry].self, from: Data(String(cString: jsonOut).utf8))
                         }
 
-                        func downloadObject(objectID: UInt32, destination: URL) throws {
+                        func stats(for node: RemoteEntry) throws -> (bytes: UInt64, files: Int) {
+                            if !node.isFolder {
+                                return (max(UInt64(1), node.size), 1)
+                            }
+                            let children = try listEntries(storageID: node.storageId, parentID: node.id)
+                            var totalBytes: UInt64 = 0
+                            var totalFiles = 0
+                            for child in children {
+                                let childStats = try stats(for: child)
+                                totalBytes += childStats.bytes
+                                totalFiles += childStats.files
+                            }
+                            if totalFiles == 0 {
+                                return (1, 1)
+                            }
+                            return (totalBytes, totalFiles)
+                        }
+
+                        func downloadObject(file: RemoteEntry, destination: URL, doneBytes: inout UInt64, doneFiles: inout Int, totalFiles: Int) throws {
+                            mtp_download_progress_set_downloaded(doneBytes)
                             var errOut: UnsafeMutablePointer<CChar>?
                             let code: Int32 = queue.sync {
                                 destination.path.withCString { path in
-                                    mtp_download_file(deviceIndex, objectID, path, &errOut)
+                                    mtp_download_file(deviceIndex, file.id, path, &errOut)
                                 }
                             }
                             defer {
@@ -791,71 +880,83 @@ final class MTPViewModel: ObservableObject {
                                 let message = errOut.map { String(cString: $0) } ?? "下载失败"
                                 throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
                             }
+                            doneBytes += max(UInt64(1), file.size)
+                            doneFiles += 1
+                            mtp_download_progress_set_downloaded(doneBytes)
+                            let progressFiles = doneFiles
+                            Task { @MainActor [weak self] in
+                                self?.downloadProgressText = "下载中 \(progressFiles)/\(max(1, totalFiles))"
+                            }
                         }
 
-                        func exportFolder(folder: RemoteEntry, destination: URL) throws {
+                        func exportFolder(folder: RemoteEntry, destination: URL, doneBytes: inout UInt64, doneFiles: inout Int, totalFiles: Int) throws {
                             let children = try listEntries(storageID: folder.storageId, parentID: folder.id)
                             for child in children {
                                 let childURL = destination.appendingPathComponent(child.name, isDirectory: child.isFolder)
                                 if child.isFolder {
                                     try FileManager.default.createDirectory(at: childURL, withIntermediateDirectories: true)
-                                    try exportFolder(folder: child, destination: childURL)
+                                    try exportFolder(folder: child, destination: childURL, doneBytes: &doneBytes, doneFiles: &doneFiles, totalFiles: totalFiles)
                                 } else {
-                                    try downloadObject(objectID: child.id, destination: childURL)
+                                    try downloadObject(file: child, destination: childURL, doneBytes: &doneBytes, doneFiles: &doneFiles, totalFiles: totalFiles)
                                 }
                             }
+                        }
+
+                        let exportStats = try stats(for: entry)
+                        let totalBytes = max(UInt64(1), exportStats.bytes)
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            self.beginDownloadProgress(totalBytes: totalBytes, blocking: true)
                         }
 
                         let baseDir = FileManager.default.temporaryDirectory
                             .appendingPathComponent("mtp-drag-\(UUID().uuidString)", isDirectory: true)
                         try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
                         let exportURL = baseDir.appendingPathComponent(entry.name, isDirectory: entry.isFolder)
+                        var doneBytes: UInt64 = 0
+                        var doneFiles = 0
                         if entry.isFolder {
                             try FileManager.default.createDirectory(at: exportURL, withIntermediateDirectories: true)
-                            try exportFolder(folder: entry, destination: exportURL)
+                            try exportFolder(folder: entry, destination: exportURL, doneBytes: &doneBytes, doneFiles: &doneFiles, totalFiles: exportStats.files)
                         } else {
-                            try downloadObject(objectID: entry.id, destination: exportURL)
+                            try downloadObject(file: entry, destination: exportURL, doneBytes: &doneBytes, doneFiles: &doneFiles, totalFiles: exportStats.files)
+                        }
+                        Task { @MainActor [weak self] in
+                            self?.endDownloadProgress(success: true)
                         }
                         finish(.success(exportURL))
                     } catch {
+                        Task { @MainActor [weak self] in
+                            self?.endDownloadProgress(success: false)
+                        }
                         finish(.failure(error))
                     }
                 }
             }, completion: completion)
         }
-        let register: (String) -> Void = { typeIdentifier in
+        let register: (String, Bool) -> Void = { typeIdentifier, inPlace in
             provider.registerFileRepresentation(forTypeIdentifier: typeIdentifier, fileOptions: [], visibility: .all) { completion in
                 exportItem { result in
                     switch result {
                     case .success(let exportURL):
-                        completion(exportURL, false, nil)
+                        completion(exportURL, inPlace, nil)
                     case .failure(let error):
                         DispatchQueue.main.async {
                             self.errorMessage = error.localizedDescription
                         }
-                        completion(nil, false, error)
+                        completion(nil, inPlace, error)
                     }
                 }
                 return nil
             }
         }
-
-        provider.registerObject(ofClass: NSURL.self, visibility: .all) { completion in
-            exportItem { result in
-                switch result {
-                case .success(let exportURL):
-                    completion(exportURL as NSURL, nil)
-                case .failure(let error):
-                    DispatchQueue.main.async {
-                        self.errorMessage = error.localizedDescription
-                    }
-                    completion(nil, error)
-                }
-            }
-            return nil
+        if entry.isFolder {
+            register(UTType.item.identifier, false)
+            register(UTType.folder.identifier, false)
+        } else {
+            register(UTType.item.identifier, false)
+            register(UTType.data.identifier, false)
         }
-
-        register(entry.isFolder ? UTType.folder.identifier : UTType.data.identifier)
         return provider
     }
 

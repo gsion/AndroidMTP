@@ -15,6 +15,8 @@ struct ContentView: View {
                     mtpBusyView
                 } else if model.isUploading {
                     uploadingView
+                } else if model.isDownloading {
+                    downloadingView
                 } else {
                     VStack(spacing: 0) {
                         toolbar
@@ -111,6 +113,12 @@ struct ContentView: View {
     private var progressDetailText: String {
         let sent = ByteCountFormatter.string(fromByteCount: Int64(model.uploadBytesSent), countStyle: .file)
         let total = ByteCountFormatter.string(fromByteCount: Int64(model.uploadBytesTotal), countStyle: .file)
+        return "\(sent) / \(total)"
+    }
+
+    private var downloadProgressDetailText: String {
+        let sent = ByteCountFormatter.string(fromByteCount: Int64(model.downloadBytesSent), countStyle: .file)
+        let total = ByteCountFormatter.string(fromByteCount: Int64(model.downloadBytesTotal), countStyle: .file)
         return "\(sent) / \(total)"
     }
 
@@ -435,6 +443,18 @@ struct ContentView: View {
                 Text(model.uploadProgressText.isEmpty ? "上传中..." : model.uploadProgressText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Text(progressDetailText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if model.isDownloading {
+                ProgressView(value: model.downloadProgress, total: 1.0)
+                    .progressViewStyle(.linear)
+                Text(model.downloadProgressText.isEmpty ? "下载中..." : model.downloadProgressText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(downloadProgressDetailText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } else {
                 Text("传输就绪")
                     .font(.caption)
@@ -445,6 +465,25 @@ struct ContentView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var downloadingView: some View {
+        VStack(spacing: 18) {
+            Spacer()
+            Text("正在下载文件")
+                .font(.title2.weight(.semibold))
+            ProgressView(value: model.downloadProgress, total: 1.0)
+                .progressViewStyle(.linear)
+                .frame(maxWidth: 520)
+            Text(downloadProgressDetailText)
+                .font(.body.monospacedDigit())
+                .foregroundStyle(.secondary)
+            Text(model.downloadProgressText.isEmpty ? "请稍候..." : model.downloadProgressText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        .padding(24)
     }
 
     private var showPreviewPane: Bool {

@@ -15,6 +15,10 @@ void mtp_upload_progress_begin(uint64_t total_bytes);
 void mtp_upload_progress_set_uploaded(uint64_t uploaded_bytes);
 void mtp_upload_progress_end(void);
 int mtp_upload_progress_get(uint64_t *uploaded_out, uint64_t *total_out, int *active_out);
+void mtp_download_progress_begin(uint64_t total_bytes);
+void mtp_download_progress_set_downloaded(uint64_t downloaded_bytes);
+void mtp_download_progress_end(void);
+int mtp_download_progress_get(uint64_t *downloaded_out, uint64_t *total_out, int *active_out);
 void mtp_free_string(char *value);
 
 #endif
