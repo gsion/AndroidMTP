@@ -257,6 +257,7 @@ struct ContentView: View {
             HStack(spacing: 2) {
                 Button { model.goUp() } label: { Label(t("返回", "Back"), systemImage: "chevron.left") }
                     .keyboardShortcut(.upArrow, modifiers: [.command])
+                    .disabled(!model.canGoUp)
                     .help(t("返回", "Back"))
                 Button { model.refreshCurrentDirectory() } label: { Label(t("刷新", "Refresh"), systemImage: "arrow.clockwise") }
                     .help(t("刷新", "Refresh"))
@@ -275,8 +276,10 @@ struct ContentView: View {
                 Button { model.uploadFile() } label: { Label(t("上传", "Upload"), systemImage: "square.and.arrow.up") }
                     .help(t("上传", "Upload"))
                 Button { model.downloadSelected() } label: { Label(t("下载", "Download"), systemImage: "square.and.arrow.down") }
-                    .disabled(model.selectedEntry == nil)
+                    .disabled(model.selectedEntry == nil || (model.selectedEntry.map { !model.canDownload($0) } ?? true))
                     .help(t("下载", "Download"))
+                Button { model.toggleHiddenFiles() } label: { Label(model.hiddenFilesToggleTitle, systemImage: model.hiddenFilesToggleIcon) }
+                    .help(model.hiddenFilesToggleTitle)
             }
             .padding(3)
             .background(
@@ -491,13 +494,18 @@ struct ContentView: View {
                     }
                 }
             }
+            .onChange(of: model.showHiddenFiles) { _ in
+                guard let firstID = model.sortedEntries.first?.id else { return }
+                DispatchQueue.main.async {
+                    proxy.scrollTo(firstID, anchor: .top)
+                }
+            }
         }
         .listStyle(.inset(alternatesRowBackgrounds: true))
         .focusable()
         .focused($listFocused)
         .onAppear { listFocused = true }
         .contextMenu {
-            Button(model.albumToggleTitle) { model.toggleAlbumVisibility() }
             Button(t("新建文件", "New File")) { model.createFileDefault() }
             Button {
                 model.createFolderDefault()
@@ -519,6 +527,8 @@ struct ContentView: View {
                 }
             }
                 .disabled(!model.hasClipboardEntry)
+            Divider()
+            Button(model.albumToggleTitle) { model.toggleAlbumVisibility() }
         }
         .onChange(of: model.renamingEntryID) { newID in
             if newID == nil {
@@ -650,7 +660,7 @@ struct ContentView: View {
     private var listStatusBar: some View {
         VStack(spacing: 6) {
             HStack {
-                Text("\(model.entries.count) \(t("项", "items"))")
+                Text("\(model.visibleEntryCount) \(t("项", "items"))")
                     .foregroundStyle(.secondary)
                 Spacer()
             }
@@ -789,7 +799,6 @@ struct ContentView: View {
 
     @ViewBuilder
     private func rowMenu(for item: RemoteEntry) -> some View {
-        Button(model.albumToggleTitle) { model.toggleAlbumVisibility() }
         Button(t("新建文件", "New File")) { model.createFileDefault() }
         Divider()
         if item.isFolder {
@@ -833,6 +842,7 @@ struct ContentView: View {
             .disabled(!model.hasClipboardEntry)
         Divider()
         Button(t("下载", "Download")) { model.download(entry: item) }
+            .disabled(!model.canDownload(item))
         Button {
             model.startRename(entry: item)
         } label: {
@@ -853,6 +863,8 @@ struct ContentView: View {
         }
         Divider()
         Text(item.isFolder ? "\(t("大小", "Size")): \(t("文件夹", "Folder"))" : "\(t("大小", "Size")): \(ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))")
+        Divider()
+        Button(model.albumToggleTitle) { model.toggleAlbumVisibility() }
     }
 
     private func handleFileDrop(providers: [NSItemProvider]) -> Bool {

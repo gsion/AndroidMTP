@@ -121,6 +121,7 @@ final class MTPViewModel: ObservableObject {
     @Published var currentParentId: UInt32 = 0xFFFF_FFFF
     @Published var entries: [RemoteEntry] = []
     @Published var selectedEntry: RemoteEntry?
+    @Published var showHiddenFiles = false
     @Published var errorMessage: String?
     @Published var isBusy = false
     @Published var breadcrumbs: [Breadcrumb] = [Breadcrumb(id: 0xFFFF_FFFF, name: LocalizationCenter.shared.text("根目录", "Root"))]
@@ -317,9 +318,15 @@ final class MTPViewModel: ObservableObject {
         cancelRename()
     }
 
+    private var visibleEntries: [RemoteEntry] {
+        showHiddenFiles ? entries : entries.filter { !$0.name.hasPrefix(".") }
+    }
+
+    var visibleEntryCount: Int { visibleEntries.count }
+
     var sortedEntries: [RemoteEntry] {
         let ascending = sortAscending
-        return entries.sorted { lhs, rhs in
+        return visibleEntries.sorted { lhs, rhs in
             let cmp: ComparisonResult
             switch sortKey {
             case .name:
@@ -364,6 +371,29 @@ final class MTPViewModel: ObservableObject {
         } else {
             download(entry: selectedEntry)
         }
+    }
+
+    func toggleHiddenFiles() {
+        showHiddenFiles.toggle()
+        selectEntry(nil)
+    }
+
+    var hiddenFilesToggleTitle: String {
+        showHiddenFiles
+            ? LocalizationCenter.shared.text("所有文件", "All files")
+            : LocalizationCenter.shared.text("普通文件", "Regular files")
+    }
+
+    var hiddenFilesToggleIcon: String {
+        showHiddenFiles ? "eye" : "eye.slash"
+    }
+
+    var canGoUp: Bool {
+        navigationStack.count > 1
+    }
+
+    func canDownload(_ entry: RemoteEntry) -> Bool {
+        !(entry.name.hasPrefix(".") && !entry.isFolder)
     }
 
     func moveSelection(up: Bool) {
@@ -947,10 +977,18 @@ final class MTPViewModel: ObservableObject {
 
     func downloadSelected() {
         guard let device = selectedDevice, let selectedEntry else { return }
+        guard canDownload(selectedEntry) else {
+            errorMessage = LocalizationCenter.shared.text("以 . 开头的文件禁止下载", "Files starting with '.' cannot be downloaded")
+            return
+        }
         download(entry: selectedEntry, on: device)
     }
 
     func download(entry: RemoteEntry) {
+        guard canDownload(entry) else {
+            errorMessage = LocalizationCenter.shared.text("以 . 开头的文件禁止下载", "Files starting with '.' cannot be downloaded")
+            return
+        }
         guard let device = selectedDevice else { return }
         download(entry: entry, on: device)
     }
@@ -1385,6 +1423,10 @@ final class MTPViewModel: ObservableObject {
     }
 
     func dragProvider(for entry: RemoteEntry) -> NSItemProvider {
+        if !canDownload(entry) {
+            errorMessage = LocalizationCenter.shared.text("以 . 开头的文件禁止下载", "Files starting with '.' cannot be downloaded")
+            return NSItemProvider()
+        }
         guard let device = selectedDevice else {
             return NSItemProvider()
         }
