@@ -3,9 +3,18 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @EnvironmentObject var model: MTPViewModel
+    @ObservedObject private var i18n = LocalizationCenter.shared
     @State private var isDropTargeted = false
     @FocusState private var renamingFieldID: UInt32?
     @FocusState private var listFocused: Bool
+    @State private var hoveredSortKey: FileSortKey?
+    private let typeColumnWidth: CGFloat = 90
+    private let dateColumnWidth: CGFloat = 190
+    private let sizeColumnWidth: CGFloat = 120
+
+    private func t(_ zh: String, _ en: String) -> String {
+        i18n.text(zh, en)
+    }
 
     var body: some View {
         Group {
@@ -50,7 +59,7 @@ struct ContentView: View {
                                 Divider()
                                 transferProgressBar
                                 Divider()
-                                statusBar
+                                listStatusBar
                             }
                             .overlay(alignment: .topLeading) {
                                 keyboardShortcutLayer
@@ -63,7 +72,7 @@ struct ContentView: View {
                                         .background(Color.blue.opacity(0.08))
                                         .padding(12)
                                         .overlay {
-                                            Text("拖拽文件到这里，上传到当前目录")
+                                            Text(t("拖拽文件到这里，上传到当前目录", "Drop files here to upload to current folder"))
                                                 .font(.headline)
                                                 .foregroundStyle(.blue)
                                         }
@@ -71,7 +80,7 @@ struct ContentView: View {
                             }
                             .overlay {
                                 if model.isBusy {
-                                    ProgressView("处理中...")
+                                    ProgressView(t("处理中...", "Processing..."))
                                         .padding(12)
                                         .background(.thinMaterial)
                                         .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -82,6 +91,9 @@ struct ContentView: View {
                 }
             }
         }
+        .onChange(of: i18n.language) { _ in
+            model.refreshLocalizedTexts()
+        }
     }
 
     private var connectDeviceView: some View {
@@ -90,13 +102,13 @@ struct ContentView: View {
             Image(systemName: "externaldrive.badge.questionmark")
                 .font(.system(size: 40))
                 .foregroundStyle(.secondary)
-            Text("请连接设备")
+            Text(t("请连接设备", "Please connect device"))
                 .font(.title2.weight(.semibold))
             Text(model.connectOnlyMessage)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 560)
-            Button("刷新连接") {
+            Button(t("刷新连接", "Refresh")) {
                 model.refreshDevices()
             }
             .buttonStyle(.borderedProminent)
@@ -111,13 +123,13 @@ struct ContentView: View {
             Image(systemName: "externaldrive.badge.exclamationmark")
                 .font(.system(size: 38))
                 .foregroundStyle(.orange)
-            Text("MTP 正在被其他应用占用")
+            Text(t("MTP 正在被其他应用占用", "MTP is busy in another app"))
                 .font(.title3.weight(.semibold))
-            Text(model.mtpBusyMessage.isEmpty ? "请关闭其他 MTP 应用后，点击刷新连接。" : model.mtpBusyMessage)
+            Text(model.mtpBusyMessage.isEmpty ? t("请关闭其他 MTP 应用后，点击刷新连接。", "Please close other MTP apps and click Refresh.") : model.mtpBusyMessage)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: 560)
-            Button("刷新连接") {
+            Button(t("刷新连接", "Refresh")) {
                 model.retryMTPConnection()
             }
             .buttonStyle(.borderedProminent)
@@ -131,9 +143,9 @@ struct ContentView: View {
             Spacer()
             ProgressView()
                 .controlSize(.large)
-            Text("应用正在退出")
+            Text(t("应用正在退出", "App is quitting"))
                 .font(.title3.weight(.semibold))
-            Text("正在关闭 MTP 连接，请稍候...")
+            Text(t("正在关闭 MTP 连接，请稍候...", "Closing MTP session, please wait..."))
                 .foregroundStyle(.secondary)
             Spacer()
         }
@@ -143,7 +155,7 @@ struct ContentView: View {
     private var uploadingView: some View {
         VStack(spacing: 18) {
             Spacer()
-            Text("正在上传文件")
+            Text(t("正在上传文件", "Uploading"))
                 .font(.title2.weight(.semibold))
             ProgressView(value: model.uploadProgress, total: 1.0)
                 .progressViewStyle(.linear)
@@ -151,10 +163,10 @@ struct ContentView: View {
             Text(progressDetailText)
                 .font(.body.monospacedDigit())
                 .foregroundStyle(.secondary)
-            Text(model.uploadProgressText.isEmpty ? "请稍候..." : model.uploadProgressText)
+            Text(model.uploadProgressText.isEmpty ? t("请稍候...", "Please wait...") : model.uploadProgressText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Button(model.isUploadCancelling ? "取消中..." : "取消上传") {
+            Button(model.isUploadCancelling ? t("取消中...", "Canceling...") : t("取消上传", "Cancel upload")) {
                 model.cancelUpload()
             }
             .buttonStyle(.borderedProminent)
@@ -177,40 +189,20 @@ struct ContentView: View {
     }
 
     private var sidebar: some View {
-        List {
-            Section("设备") {
-                ForEach(model.devices) { device in
-                    Button {
-                        model.selectedDevice = device
-                        model.selectedStorage = device.storages.first
-                        model.selectionChanged()
-                    } label: {
-                        HStack {
-                            Image(systemName: "iphone")
-                            Text(device.displayName)
-                            Spacer()
-                            if model.selectedDevice == device {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            if let device = model.selectedDevice {
-                Section("存储") {
-                    ForEach(device.storages) { storage in
+        VStack(spacing: 0) {
+            List {
+                Section(t("设备", "Devices")) {
+                    ForEach(model.devices) { device in
                         Button {
-                            model.selectedStorage = storage
+                            model.selectedDevice = device
+                            model.selectedStorage = device.storages.first
                             model.selectionChanged()
                         } label: {
                             HStack {
-                                Image(systemName: "internaldrive")
-                                Text(storage.description)
-                                    .lineLimit(1)
+                                Image(systemName: "iphone")
+                                Text(device.displayName)
                                 Spacer()
-                                if model.selectedStorage == storage {
+                                if model.selectedDevice == device {
                                     Image(systemName: "checkmark")
                                 }
                             }
@@ -218,48 +210,111 @@ struct ContentView: View {
                         .buttonStyle(.plain)
                     }
                 }
+
+                if let device = model.selectedDevice {
+                    Section(t("存储", "Storage")) {
+                        ForEach(Array(device.storages.enumerated()), id: \.element.id) { index, storage in
+                            Button {
+                                model.selectedStorage = storage
+                                model.selectionChanged()
+                            } label: {
+                                HStack {
+                                    Image(systemName: "internaldrive")
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(t("存储", "Storage")) \(index + 1)")
+                                        Text(storage.description)
+                                            .lineLimit(1)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if model.selectedStorage == storage {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
             }
-        }
-        .navigationSplitViewColumnWidth(min: 220, ideal: 250)
-        .overlay(alignment: .bottomLeading) {
-            if let error = model.errorMessage {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .padding(10)
+            .navigationSplitViewColumnWidth(min: 220, ideal: 250)
+            .overlay(alignment: .bottomLeading) {
+                if let error = model.errorMessage {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .padding(10)
+                }
             }
+            Divider()
+            sidebarDeviceStatusBar
         }
     }
 
     private var toolbar: some View {
         HStack(spacing: 8) {
-            Button { model.goUp() } label: { Label("返回", systemImage: "chevron.left") }
+            Button { model.goUp() } label: { Label(t("返回", "Back"), systemImage: "chevron.left") }
                 .keyboardShortcut(.upArrow, modifiers: [.command])
-            Button { model.refreshCurrentDirectory() } label: { Label("刷新", systemImage: "arrow.clockwise") }
+            Button { model.refreshCurrentDirectory() } label: { Label(t("刷新", "Refresh"), systemImage: "arrow.clockwise") }
             Divider().frame(height: 14)
-            Button { model.openOrDownloadSelected() } label: { Label("打开", systemImage: "folder") }
+            Button { model.openOrDownloadSelected() } label: { Label(t("打开", "Open"), systemImage: "folder") }
                 .disabled(model.selectedEntry == nil)
                 .keyboardShortcut(.downArrow, modifiers: [.command])
-            Button { model.uploadFile() } label: { Label("上传", systemImage: "square.and.arrow.up") }
-            Button { model.downloadSelected() } label: { Label("下载", systemImage: "square.and.arrow.down") }
+            Button { model.uploadFile() } label: { Label(t("上传", "Upload"), systemImage: "square.and.arrow.up") }
+            Button { model.downloadSelected() } label: { Label(t("下载", "Download"), systemImage: "square.and.arrow.down") }
                 .disabled(model.selectedEntry == nil)
-            Button { model.startRenameSelected() } label: { Label("重命名", systemImage: "pencil") }
+            Button { model.startRenameSelected() } label: { Label(t("重命名", "Rename"), systemImage: "pencil") }
                 .disabled(model.selectedEntry == nil)
                 .keyboardShortcut(.return, modifiers: [])
-            Button(role: .destructive) { model.deleteSelected() } label: { Label("删除", systemImage: "trash") }
+            Button(role: .destructive) { model.deleteSelected() } label: { Label(t("删除", "Delete"), systemImage: "trash") }
                 .disabled(model.selectedEntry == nil)
-            Picker("行高", selection: $model.rowDensity) {
-                ForEach(RowDensity.allCases) { density in
-                    Text(density.title).tag(density)
-                }
+            Picker("", selection: $model.rowDensity) {
+                Text(t("紧凑", "Compact")).tag(RowDensity.compact)
+                Text(t("标准", "Normal")).tag(RowDensity.normal)
+                Text(t("宽松", "Large")).tag(RowDensity.large)
             }
             .pickerStyle(.segmented)
             .frame(width: 220)
+            .labelsHidden()
             Spacer()
+            languageSwitcher
         }
         .buttonStyle(.bordered)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
+    }
+
+    private var languageSwitcher: some View {
+        HStack(spacing: 8) {
+            Button {
+                i18n.setLanguage(.zh)
+            } label: {
+                Text("🇨🇳")
+                    .font(.system(size: 17))
+                    .frame(width: 28, height: 28)
+                    .background((i18n.language == .zh ? Color.accentColor.opacity(0.14) : Color.gray.opacity(0.12)))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .saturation(i18n.language == .zh ? 1 : 0)
+                    .opacity(i18n.language == .zh ? 1 : 0.75)
+            }
+            .buttonStyle(.plain)
+            .help("中文")
+
+            Button {
+                i18n.setLanguage(.en)
+            } label: {
+                Text("🇺🇸")
+                    .font(.system(size: 17))
+                    .frame(width: 28, height: 28)
+                    .background((i18n.language == .en ? Color.accentColor.opacity(0.14) : Color.gray.opacity(0.12)))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .saturation(i18n.language == .en ? 1 : 0)
+                    .opacity(i18n.language == .en ? 1 : 0.75)
+            }
+            .buttonStyle(.plain)
+            .help("English")
+        }
     }
 
     private var breadcrumbBar: some View {
@@ -285,11 +340,11 @@ struct ContentView: View {
 
     private var listHeader: some View {
         HStack {
-            sortHeader("名称", key: .name, width: nil, alignment: .leading)
+            sortHeader(t("名称", "Name"), key: .name, width: nil, alignment: .leading)
             Spacer()
-            sortHeader("类型", key: .type, width: 90, alignment: .leading)
-            sortHeader("日期", key: .date, width: 150, alignment: .trailing)
-            sortHeader("大小", key: .size, width: 120, alignment: .trailing)
+            sortHeader(t("类型", "Type"), key: .type, width: typeColumnWidth, alignment: .leading)
+            sortHeader(t("日期", "Date"), key: .date, width: dateColumnWidth, alignment: .trailing)
+            sortHeader(t("大小", "Size"), key: .size, width: sizeColumnWidth, alignment: .trailing)
         }
         .foregroundStyle(.secondary)
         .padding(.horizontal, 14)
@@ -329,13 +384,15 @@ struct ContentView: View {
                         Spacer()
                         Text(item.typeDisplay)
                             .foregroundStyle(.secondary)
-                            .frame(width: 90, alignment: .leading)
+                            .frame(width: typeColumnWidth, alignment: .leading)
                         Text(formatDate(item.modifiedAt))
                             .foregroundStyle(.secondary)
-                            .frame(width: 150, alignment: .trailing)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(width: dateColumnWidth, alignment: .trailing)
                         Text(item.isFolder ? "--" : ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))
                             .foregroundStyle(.secondary)
-                            .frame(width: 120, alignment: .trailing)
+                            .frame(width: sizeColumnWidth, alignment: .trailing)
                     }
                     .contentShape(Rectangle())
                     .tag(item.id)
@@ -385,12 +442,12 @@ struct ContentView: View {
         .onAppear { listFocused = true }
         .contextMenu {
             Button(model.albumToggleTitle) { model.toggleAlbumVisibility() }
-            Button("新建文件") { model.createFileDefault() }
+            Button(t("新建文件", "New File")) { model.createFileDefault() }
             Button {
                 model.createFolderDefault()
             } label: {
                 HStack {
-                    Text("新建文件夹")
+                    Text(t("新建文件夹", "New Folder"))
                     Spacer()
                     Text("⌘N").foregroundStyle(.secondary)
                 }
@@ -400,7 +457,7 @@ struct ContentView: View {
                 model.pasteClipboard()
             } label: {
                 HStack {
-                    Text("粘贴")
+                    Text(t("粘贴", "Paste"))
                     Spacer()
                     Text("⌘V").foregroundStyle(.secondary)
                 }
@@ -460,19 +517,38 @@ struct ContentView: View {
                 }
             }
             .frame(width: width, alignment: alignment)
+            .contentShape(Rectangle())
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(hoveredSortKey == key ? Color.secondary.opacity(0.12) : Color.clear)
+            )
         }
         .buttonStyle(.plain)
+        .onHover { inside in
+            hoveredSortKey = inside ? key : (hoveredSortKey == key ? nil : hoveredSortKey)
+        }
     }
 
     private func formatDate(_ timestamp: UInt64) -> String {
         guard timestamp > 0 else { return "--" }
         let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
-        return date.formatted(date: .abbreviated, time: .shortened)
+        if i18n.language == .zh {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "zh_CN")
+            formatter.dateFormat = "yyyy/MM/dd HH:mm"
+            return formatter.string(from: date)
+        } else {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US")
+            formatter.dateFormat = "MM/dd/yy h:mm a"
+            return formatter.string(from: date)
+        }
     }
 
     private var previewPane: some View {
         VStack(spacing: 8) {
-            Text("预览")
+            Text(t("预览", "Preview"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -495,7 +571,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(12)
             } else {
-                Text("选择图片文件后可预览")
+                Text(t("选择图片文件后可预览", "Select an image file to preview"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -515,29 +591,12 @@ struct ContentView: View {
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
-    private var statusBar: some View {
+    private var listStatusBar: some View {
         VStack(spacing: 6) {
             HStack {
-                Text("\(model.entries.count) 项")
+                Text("\(model.entries.count) \(t("项", "items"))")
                     .foregroundStyle(.secondary)
                 Spacer()
-                if let storage = model.selectedStorage {
-                    Text("可用 \(ByteCountFormatter.string(fromByteCount: Int64(storage.freeSpace), countStyle: .file)) / 总计 \(ByteCountFormatter.string(fromByteCount: Int64(storage.maxCapacity), countStyle: .file))")
-                        .foregroundStyle(.secondary)
-                }
-                if let speed = model.selectedDevice?.usbSpeed, !speed.isEmpty {
-                    Text("USB: \(speed)")
-                        .foregroundStyle(.secondary)
-                }
-                if let estimated = model.selectedDevice?.usbEstimatedRateText {
-                    Text(estimated)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            if let storage = model.selectedStorage, storage.maxCapacity > 0 {
-                let used = storage.maxCapacity >= storage.freeSpace ? (storage.maxCapacity - storage.freeSpace) : 0
-                ProgressView(value: Double(used), total: Double(storage.maxCapacity))
-                    .progressViewStyle(.linear)
             }
             if let pending = model.clipboardPendingText {
                 HStack {
@@ -553,12 +612,51 @@ struct ContentView: View {
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
+    private var sidebarDeviceStatusBar: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Text(t("可用空间", "Available"))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let storage = model.selectedStorage {
+                    Text("\(ByteCountFormatter.string(fromByteCount: Int64(storage.freeSpace), countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: Int64(storage.maxCapacity), countStyle: .file))")
+                        .lineLimit(1)
+                } else {
+                    Text("--")
+                }
+            }
+            HStack(spacing: 8) {
+                Text("USB")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(model.selectedDevice?.usbSpeed?.isEmpty == false ? (model.selectedDevice?.usbSpeed ?? "--") : "--")
+                    .lineLimit(1)
+            }
+            HStack(spacing: 8) {
+                Text(t("传输速度", "Rate"))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(model.selectedDevice?.usbEstimatedRateText ?? "--")
+                    .lineLimit(1)
+            }
+            if let storage = model.selectedStorage, storage.maxCapacity > 0 {
+                let used = storage.maxCapacity >= storage.freeSpace ? (storage.maxCapacity - storage.freeSpace) : 0
+                ProgressView(value: Double(used), total: Double(storage.maxCapacity))
+                    .progressViewStyle(.linear)
+            }
+        }
+        .font(.caption)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
     private var transferProgressBar: some View {
         HStack(spacing: 10) {
             if model.isUploading {
                 ProgressView(value: model.uploadProgress, total: 1.0)
                     .progressViewStyle(.linear)
-                Text(model.uploadProgressText.isEmpty ? "上传中..." : model.uploadProgressText)
+                Text(model.uploadProgressText.isEmpty ? t("上传中...", "Uploading...") : model.uploadProgressText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text(progressDetailText)
@@ -567,14 +665,14 @@ struct ContentView: View {
             } else if model.isDownloading {
                 ProgressView(value: model.downloadProgress, total: 1.0)
                     .progressViewStyle(.linear)
-                Text(model.downloadProgressText.isEmpty ? "下载中..." : model.downloadProgressText)
+                Text(model.downloadProgressText.isEmpty ? t("下载中...", "Downloading...") : model.downloadProgressText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text(downloadProgressDetailText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                Text("传输就绪")
+                Text(t("传输就绪", "Transfer ready"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -588,7 +686,7 @@ struct ContentView: View {
     private var downloadingView: some View {
         VStack(spacing: 18) {
             Spacer()
-            Text("正在下载文件")
+            Text(t("正在下载文件", "Downloading"))
                 .font(.title2.weight(.semibold))
             ProgressView(value: model.downloadProgress, total: 1.0)
                 .progressViewStyle(.linear)
@@ -596,10 +694,10 @@ struct ContentView: View {
             Text(downloadProgressDetailText)
                 .font(.body.monospacedDigit())
                 .foregroundStyle(.secondary)
-            Text(model.downloadProgressText.isEmpty ? "请稍候..." : model.downloadProgressText)
+            Text(model.downloadProgressText.isEmpty ? t("请稍候...", "Please wait...") : model.downloadProgressText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Button(model.isDownloadCancelling ? "取消中..." : "取消下载") {
+            Button(model.isDownloadCancelling ? t("取消中...", "Canceling...") : t("取消下载", "Cancel download")) {
                 model.cancelDownload()
             }
             .buttonStyle(.borderedProminent)
@@ -612,7 +710,7 @@ struct ContentView: View {
     private var copyingView: some View {
         VStack(spacing: 18) {
             Spacer()
-            Text("正在复制文件")
+            Text(t("正在复制文件", "Copying"))
                 .font(.title2.weight(.semibold))
             ProgressView(value: model.copyProgress, total: 1.0)
                 .progressViewStyle(.linear)
@@ -620,7 +718,7 @@ struct ContentView: View {
             Text("\(ByteCountFormatter.string(fromByteCount: Int64(model.copyBytesSent), countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: Int64(model.copyBytesTotal), countStyle: .file))")
                 .font(.body.monospacedDigit())
                 .foregroundStyle(.secondary)
-            Text(model.copyProgressText.isEmpty ? "请稍候..." : model.copyProgressText)
+            Text(model.copyProgressText.isEmpty ? t("请稍候...", "Please wait...") : model.copyProgressText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
@@ -636,14 +734,14 @@ struct ContentView: View {
     @ViewBuilder
     private func rowMenu(for item: RemoteEntry) -> some View {
         Button(model.albumToggleTitle) { model.toggleAlbumVisibility() }
-        Button("新建文件") { model.createFileDefault() }
+        Button(t("新建文件", "New File")) { model.createFileDefault() }
         Divider()
         if item.isFolder {
             Button {
                 model.openFolder(item)
             } label: {
                 HStack {
-                    Text("打开")
+                    Text(t("打开", "Open"))
                     Spacer()
                     Text("⌘↓").foregroundStyle(.secondary)
                 }
@@ -653,7 +751,7 @@ struct ContentView: View {
             model.copy(entry: item)
         } label: {
             HStack {
-                Text("复制")
+                Text(t("复制", "Copy"))
                 Spacer()
                 Text("⌘C").foregroundStyle(.secondary)
             }
@@ -662,7 +760,7 @@ struct ContentView: View {
             model.move(entry: item)
         } label: {
             HStack {
-                Text("剪切")
+                Text(t("剪切", "Cut"))
                 Spacer()
                 Text("⌘X").foregroundStyle(.secondary)
             }
@@ -671,19 +769,19 @@ struct ContentView: View {
             model.pasteClipboard()
         } label: {
             HStack {
-                Text("粘贴")
+                Text(t("粘贴", "Paste"))
                 Spacer()
                 Text("⌘V").foregroundStyle(.secondary)
             }
         }
             .disabled(!model.hasClipboardEntry)
         Divider()
-        Button("下载") { model.download(entry: item) }
+        Button(t("下载", "Download")) { model.download(entry: item) }
         Button {
             model.startRename(entry: item)
         } label: {
             HStack {
-                Text("重命名")
+                Text(t("重命名", "Rename"))
                 Spacer()
                 Text("↩").foregroundStyle(.secondary)
             }
@@ -692,13 +790,13 @@ struct ContentView: View {
             model.delete(entry: item)
         } label: {
             HStack {
-                Text("删除")
+                Text(t("删除", "Delete"))
                 Spacer()
                 Text("⌘⌫").foregroundStyle(.secondary)
             }
         }
         Divider()
-        Text(item.isFolder ? "大小: 文件夹" : "大小: \(ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))")
+        Text(item.isFolder ? "\(t("大小", "Size")): \(t("文件夹", "Folder"))" : "\(t("大小", "Size")): \(ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))")
     }
 
     private func handleFileDrop(providers: [NSItemProvider]) -> Bool {

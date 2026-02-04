@@ -24,12 +24,13 @@ struct DeviceInfo: Codable, Identifiable, Hashable {
     }
 
     var usbEstimatedRateText: String? {
+        let i18n = LocalizationCenter.shared
         guard let speed = usbSpeed, !speed.isEmpty else { return nil }
-        if speed.contains("Low-Speed") { return "理论峰值 1.5 Mb/s (约 0.19 MB/s)" }
-        if speed.contains("Full-Speed") { return "理论峰值 12 Mb/s (约 1.5 MB/s)" }
-        if speed.contains("High-Speed") { return "理论峰值 480 Mb/s (约 60 MB/s)" }
-        if speed.contains("SuperSpeed+") { return "理论峰值 10-20 Gb/s (约 1.25-2.5 GB/s)" }
-        if speed.contains("SuperSpeed") { return "理论峰值 5 Gb/s (约 625 MB/s)" }
+        if speed.contains("Low-Speed") { return i18n.text("理论峰值约 0.19 MB/s", "Theoretical peak ~0.19 MB/s") }
+        if speed.contains("Full-Speed") { return i18n.text("理论峰值约 1.5 MB/s", "Theoretical peak ~1.5 MB/s") }
+        if speed.contains("High-Speed") { return i18n.text("理论峰值约 60 MB/s", "Theoretical peak ~60 MB/s") }
+        if speed.contains("SuperSpeed+") { return i18n.text("理论峰值约 1250-2500 MB/s", "Theoretical peak ~1250-2500 MB/s") }
+        if speed.contains("SuperSpeed") { return i18n.text("理论峰值约 625 MB/s", "Theoretical peak ~625 MB/s") }
         return nil
     }
 }
@@ -45,7 +46,7 @@ struct RemoteEntry: Codable, Identifiable, Hashable {
     let isFolder: Bool
 
     var typeDisplay: String {
-        if isFolder { return "文件夹" }
+        if isFolder { return LocalizationCenter.shared.text("文件夹", "Folder") }
         let ext = URL(fileURLWithPath: name).pathExtension
         if !ext.isEmpty { return ext.uppercased() }
         return fileType
@@ -81,10 +82,11 @@ enum RowDensity: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
     var title: String {
+        let i18n = LocalizationCenter.shared
         switch self {
-        case .compact: return "紧凑"
-        case .normal: return "标准"
-        case .large: return "宽松"
+        case .compact: return i18n.text("紧凑", "Compact")
+        case .normal: return i18n.text("标准", "Normal")
+        case .large: return i18n.text("宽松", "Large")
         }
     }
     var rowHeight: CGFloat {
@@ -117,7 +119,7 @@ final class MTPViewModel: ObservableObject {
     @Published var selectedEntry: RemoteEntry?
     @Published var errorMessage: String?
     @Published var isBusy = false
-    @Published var breadcrumbs: [Breadcrumb] = [Breadcrumb(id: 0xFFFF_FFFF, name: "根目录")]
+    @Published var breadcrumbs: [Breadcrumb] = [Breadcrumb(id: 0xFFFF_FFFF, name: LocalizationCenter.shared.text("根目录", "Root"))]
     @Published var renamingEntryID: UInt32?
     @Published var renameDraft: String = ""
     @Published var previewImage: NSImage?
@@ -149,7 +151,7 @@ final class MTPViewModel: ObservableObject {
     @Published var mtpBusyMessage = ""
     @Published var isTerminating = false
     @Published var showConnectDeviceOnly = false
-    @Published var connectOnlyMessage = "未检测到 MTP 设备，请解锁手机并将 USB 用途切换到“文件传输”。"
+    @Published var connectOnlyMessage = LocalizationCenter.shared.text("未检测到 MTP 设备，请解锁手机并将 USB 用途切换到“文件传输”。", "No MTP device detected. Unlock your phone and switch USB mode to File Transfer.")
 
     private var navigationStack: [UInt32] = [0xFFFF_FFFF]
     private var previewRequestID: UInt64 = 0
@@ -165,7 +167,11 @@ final class MTPViewModel: ObservableObject {
     var hasNoMediaInCurrentDirectory: Bool {
         entries.contains { !$0.isFolder && $0.name == ".nomedia" }
     }
-    var albumToggleTitle: String { hasNoMediaInCurrentDirectory ? "显示媒体" : "隐藏媒体" }
+    var albumToggleTitle: String {
+        hasNoMediaInCurrentDirectory
+            ? LocalizationCenter.shared.text("显示媒体", "Show media")
+            : LocalizationCenter.shared.text("隐藏媒体", "Hide media")
+    }
 
     func shutdownMTPAndExit(_ completion: @escaping @MainActor @Sendable () -> Void) {
         if terminationInProgress {
@@ -186,6 +192,7 @@ final class MTPViewModel: ObservableObject {
     }
 
     func refreshDevices() {
+        let i18n = LocalizationCenter.shared
         runBusy {
             mtp_reset_session()
             let raw = try callJSON { jsonOut, errOut in
@@ -201,7 +208,7 @@ final class MTPViewModel: ObservableObject {
                 selectedDevice = nil
                 selectedStorage = nil
                 showConnectDeviceOnly = true
-                connectOnlyMessage = "未检测到 MTP 设备，请解锁手机并将 USB 用途切换到“文件传输”。"
+                connectOnlyMessage = i18n.text("未检测到 MTP 设备，请解锁手机并将 USB 用途切换到“文件传输”。", "No MTP device detected. Unlock your phone and switch USB mode to File Transfer.")
                 return
             }
 
@@ -219,12 +226,12 @@ final class MTPViewModel: ObservableObject {
             if selectedStorage == nil {
                 entries = []
                 showConnectDeviceOnly = true
-                connectOnlyMessage = "已检测到设备，但未检测到可用存储。请在手机上允许文件访问。"
+                connectOnlyMessage = i18n.text("已检测到设备，但未检测到可用存储。请在手机上允许文件访问。", "Device detected, but no storage found. Please allow file access on your phone.")
                 return
             }
 
             self.navigationStack = [self.rootObjectID]
-            self.breadcrumbs = [Breadcrumb(id: self.rootObjectID, name: "根目录")]
+            self.breadcrumbs = [Breadcrumb(id: self.rootObjectID, name: i18n.text("根目录", "Root"))]
             self.currentParentId = self.rootObjectID
             try refreshEntries()
         }
@@ -235,6 +242,33 @@ final class MTPViewModel: ObservableObject {
         refreshDevices()
     }
 
+    func refreshLocalizedTexts() {
+        let i18n = LocalizationCenter.shared
+        if breadcrumbs.first?.id == rootObjectID {
+            breadcrumbs[0] = Breadcrumb(id: rootObjectID, name: i18n.text("根目录", "Root"))
+        }
+        if showConnectDeviceOnly {
+            connectOnlyMessage = selectedDevice == nil
+                ? i18n.text("未检测到 MTP 设备，请解锁手机并将 USB 用途切换到“文件传输”。", "No MTP device detected. Unlock your phone and switch USB mode to File Transfer.")
+                : i18n.text("已检测到设备，但未检测到可用存储。请在手机上允许文件访问。", "Device detected, but no storage found. Please allow file access on your phone.")
+        }
+        if isMTPBusyBlocked {
+            mtpBusyMessage = i18n.text(
+                "检测到 MTP 被其他应用占用或 USB 权限冲突（如 libusb_claim_interface=-3）。请关闭 Android File Transfer / OpenMTP / 图像捕获等程序后重试。",
+                "MTP is busy or blocked by a USB permission conflict (e.g. libusb_claim_interface=-3). Close Android File Transfer / OpenMTP / Image Capture and retry."
+            )
+        }
+        if let clipboardEntry {
+            setClipboardEntry(clipboardEntry)
+        }
+        if isUploadCancelling {
+            uploadProgressText = i18n.text("正在取消上传（等待当前文件完成）...", "Canceling upload (waiting for current file)...")
+        }
+        if isDownloadCancelling {
+            downloadProgressText = i18n.text("正在取消下载（等待当前文件完成）...", "Canceling download (waiting for current file)...")
+        }
+    }
+
     func refreshCurrentDirectory() {
         runBusy {
             try refreshEntries()
@@ -242,12 +276,13 @@ final class MTPViewModel: ObservableObject {
     }
 
     func refreshEntries() throws {
+        let i18n = LocalizationCenter.shared
         guard let device = selectedDevice, let storage = selectedStorage else {
             entries = []
             showConnectDeviceOnly = true
             connectOnlyMessage = selectedDevice == nil
-                ? "未检测到 MTP 设备，请解锁手机并将 USB 用途切换到“文件传输”。"
-                : "已检测到设备，但未检测到可用存储。请在手机上允许文件访问。"
+                ? i18n.text("未检测到 MTP 设备，请解锁手机并将 USB 用途切换到“文件传输”。", "No MTP device detected. Unlock your phone and switch USB mode to File Transfer.")
+                : i18n.text("已检测到设备，但未检测到可用存储。请在手机上允许文件访问。", "Device detected, but no storage found. Please allow file access on your phone.")
             return
         }
         showConnectDeviceOnly = false
@@ -354,8 +389,9 @@ final class MTPViewModel: ObservableObject {
     }
 
     func selectionChanged() {
+        let i18n = LocalizationCenter.shared
         navigationStack = [rootObjectID]
-        breadcrumbs = [Breadcrumb(id: rootObjectID, name: "根目录")]
+        breadcrumbs = [Breadcrumb(id: rootObjectID, name: i18n.text("根目录", "Root"))]
         currentParentId = rootObjectID
         runBusy {
             try refreshEntries()
@@ -435,7 +471,7 @@ final class MTPViewModel: ObservableObject {
 
         if isUploading || isDownloading || isCopying { return }
         if payload.entry.parentId == currentParentId && payload.entry.storageId == storage.id {
-            errorMessage = "目标目录与源目录相同"
+            errorMessage = LocalizationCenter.shared.text("目标目录与源目录相同", "Target folder is the same as source folder")
             return
         }
 
@@ -452,7 +488,7 @@ final class MTPViewModel: ObservableObject {
         case .copy:
             isCopying = true
             copyProgress = 0
-            copyProgressText = "准备复制..."
+            copyProgressText = LocalizationCenter.shared.text("准备复制...", "Preparing copy...")
             copyBytesSent = 0
             copyBytesTotal = max(UInt64(1), payload.entry.size)
             let targetParentID = currentParentId
@@ -471,7 +507,7 @@ final class MTPViewModel: ObservableObject {
                             if let errOut { mtp_free_string(errOut) }
                         }
                         if code != 0 {
-                            let message = errOut.map { String(cString: $0) } ?? "读取目录失败"
+                            let message = errOut.map { String(cString: $0) } ?? LocalizationCenter.shared.text("读取目录失败", "Failed to read directory")
                             throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
                         }
                         guard let jsonOut else { return [] }
@@ -499,7 +535,7 @@ final class MTPViewModel: ObservableObject {
                             let message = errOut.map { String(cString: $0) }
                             if let errOut { mtp_free_string(errOut) }
                             if code != 0 {
-                                throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message ?? "创建文件夹失败：\(node.name)"])
+                                throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message ?? "\(LocalizationCenter.shared.text("创建文件夹失败", "Failed to create folder")): \(node.name)"])
                             }
                             let children = try listEntries(storageID: node.storageId, parentID: node.id)
                             for child in children {
@@ -513,13 +549,13 @@ final class MTPViewModel: ObservableObject {
                             let message = errOut.map { String(cString: $0) }
                             if let errOut { mtp_free_string(errOut) }
                             if code != 0 {
-                                throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message ?? "复制失败：\(node.name)"])
+                                throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message ?? "\(LocalizationCenter.shared.text("复制失败", "Copy failed")): \(node.name)"])
                             }
                             done += max(UInt64(1), node.size)
                             let sent = done
                             Task { @MainActor [weak self] in
                                 guard let self else { return }
-                                self.copyProgressText = "复制中..."
+                                self.copyProgressText = LocalizationCenter.shared.text("复制中...", "Copying...")
                                 self.copyBytesSent = sent
                                 self.copyProgress = min(1.0, Double(sent) / Double(max(UInt64(1), self.copyBytesTotal)))
                             }
@@ -558,16 +594,16 @@ final class MTPViewModel: ObservableObject {
         selectEntry(entry)
 
         let alert = NSAlert()
-        alert.messageText = "确认删除?"
-        alert.informativeText = "将删除 \(entry.name)"
+        alert.messageText = LocalizationCenter.shared.text("确认删除?", "Confirm deletion?")
+        alert.informativeText = "\(LocalizationCenter.shared.text("将删除", "Will delete")) \(entry.name)"
         if let icon = NSImage(
             systemSymbolName: entry.isFolder ? "folder.fill" : "doc.fill",
             accessibilityDescription: nil
         ) {
             alert.icon = icon
         }
-        alert.addButton(withTitle: "删除")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: LocalizationCenter.shared.text("删除", "Delete"))
+        alert.addButton(withTitle: LocalizationCenter.shared.text("取消", "Cancel"))
         if alert.runModal() != .alertFirstButtonReturn { return }
 
         runBusy {
@@ -632,7 +668,7 @@ final class MTPViewModel: ObservableObject {
 
     func createFolderDefault() {
         guard let device = selectedDevice, let storage = selectedStorage else { return }
-        let defaultName = "新建文件夹"
+        let defaultName = LocalizationCenter.shared.text("新建文件夹", "New Folder")
         runBusy {
             let newFolderID = try callUInt32 { idOut, errOut in
                 mtp_create_folder(Int32(device.index), storage.id, currentParentId, defaultName, idOut, errOut)
@@ -644,7 +680,7 @@ final class MTPViewModel: ObservableObject {
     }
 
     func createFileDefault() {
-        createEmptyRemoteFile(named: "新建文件")
+        createEmptyRemoteFile(named: LocalizationCenter.shared.text("新建文件", "New File"))
     }
 
     func createNoMediaFile() {
@@ -665,7 +701,7 @@ final class MTPViewModel: ObservableObject {
             }
             try refreshEntries()
             guard let created = entries.first(where: { !$0.isFolder && $0.name == tempRemoteName }) else {
-                throw NSError(domain: "MTP", code: -1, userInfo: [NSLocalizedDescriptionKey: "创建 .nomedia 失败"])
+                throw NSError(domain: "MTP", code: -1, userInfo: [NSLocalizedDescriptionKey: LocalizationCenter.shared.text("创建 .nomedia 失败", "Failed to create .nomedia")])
             }
             try callNoResult { errOut in
                 mtp_rename_object(Int32(device.index), created.id, ".nomedia", errOut)
@@ -729,7 +765,7 @@ final class MTPViewModel: ObservableObject {
         isUploading = true
         isUploadCancelling = false
         uploadProgress = 0
-        uploadProgressText = "准备上传..."
+        uploadProgressText = LocalizationCenter.shared.text("准备上传...", "Preparing upload...")
         uploadBytesSent = 0
         uploadBytesTotal = totalBytes
         mtp_upload_progress_begin(totalBytes)
@@ -744,7 +780,7 @@ final class MTPViewModel: ObservableObject {
 
             func uploadNode(_ localURL: URL, remoteParent: UInt32, isRoot: Bool) throws {
                 if mtp_upload_cancel_requested() != 0 {
-                    throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: "上传已取消"])
+                    throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: LocalizationCenter.shared.text("上传已取消", "Upload canceled")])
                 }
                 let fm = FileManager.default
                 var isDir = ObjCBool(false)
@@ -762,7 +798,7 @@ final class MTPViewModel: ObservableObject {
                     let createError = errOut.map { String(cString: $0) }
                     if let errOut { mtp_free_string(errOut) }
                     if createCode != 0 {
-                        throw NSError(domain: "MTP", code: Int(createCode), userInfo: [NSLocalizedDescriptionKey: createError ?? "创建文件夹失败：\(localURL.lastPathComponent)"])
+                        throw NSError(domain: "MTP", code: Int(createCode), userInfo: [NSLocalizedDescriptionKey: createError ?? "\(LocalizationCenter.shared.text("创建文件夹失败", "Failed to create folder")): \(localURL.lastPathComponent)"])
                     }
                     if isRoot {
                         createdRootObjectIDs.append(folderID)
@@ -794,7 +830,7 @@ final class MTPViewModel: ObservableObject {
                 let errorMessage = errOut.map { String(cString: $0) }
                 if let errOut { mtp_free_string(errOut) }
                 if code != 0 {
-                    throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: errorMessage ?? "上传失败：\(localURL.lastPathComponent)"])
+                    throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: errorMessage ?? "\(LocalizationCenter.shared.text("上传失败", "Upload failed")): \(localURL.lastPathComponent)"])
                 }
                 if isRoot, newObjectID != 0 {
                     createdRootObjectIDs.append(newObjectID)
@@ -805,7 +841,7 @@ final class MTPViewModel: ObservableObject {
                 mtp_upload_progress_set_uploaded(doneBytes)
                 let progressCount = uploadedCount
                 Task { @MainActor [weak self] in
-                    self?.uploadProgressText = "上传中 \(progressCount)/\(totalFiles)"
+                    self?.uploadProgressText = "\(LocalizationCenter.shared.text("上传中", "Uploading")) \(progressCount)/\(totalFiles)"
                 }
             }
 
@@ -813,7 +849,7 @@ final class MTPViewModel: ObservableObject {
                 for root in nodes.sorted(by: { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }) {
                     try uploadNode(root, remoteParent: parentId, isRoot: true)
                     if mtp_upload_cancel_requested() != 0 {
-                        throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: "上传已取消"])
+                        throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: LocalizationCenter.shared.text("上传已取消", "Upload canceled")])
                     }
                 }
             } catch {
@@ -896,14 +932,14 @@ final class MTPViewModel: ObservableObject {
     func cancelUpload() {
         guard isUploading, !isUploadCancelling else { return }
         isUploadCancelling = true
-        uploadProgressText = "正在取消上传（等待当前文件完成）..."
+        uploadProgressText = LocalizationCenter.shared.text("正在取消上传（等待当前文件完成）...", "Canceling upload (waiting for current file)...")
         mtp_upload_cancel_request()
     }
 
     func cancelDownload() {
         guard isDownloading, !isDownloadCancelling else { return }
         isDownloadCancelling = true
-        downloadProgressText = "正在取消下载（等待当前文件完成）..."
+        downloadProgressText = LocalizationCenter.shared.text("正在取消下载（等待当前文件完成）...", "Canceling download (waiting for current file)...")
         mtp_download_cancel_request()
     }
 
@@ -916,7 +952,7 @@ final class MTPViewModel: ObservableObject {
             panel.canChooseFiles = false
             panel.canChooseDirectories = true
             panel.allowsMultipleSelection = false
-            panel.prompt = "选择"
+            panel.prompt = LocalizationCenter.shared.text("选择", "Choose")
             if panel.runModal() != .OK || panel.url == nil { return }
             destination = panel.url!.appendingPathComponent(entry.name, isDirectory: true)
         } else {
@@ -942,7 +978,7 @@ final class MTPViewModel: ObservableObject {
                     if let errOut { mtp_free_string(errOut) }
                 }
                 if code != 0 {
-                    let message = errOut.map { String(cString: $0) } ?? "读取目录失败"
+                    let message = errOut.map { String(cString: $0) } ?? LocalizationCenter.shared.text("读取目录失败", "Failed to read directory")
                     throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
                 }
                 guard let jsonOut else { return [] }
@@ -960,7 +996,7 @@ final class MTPViewModel: ObservableObject {
 
             func downloadFile(_ file: RemoteEntry, to localURL: URL, doneBytes: inout UInt64, shouldShowProgress: Bool) throws {
                 if mtp_download_cancel_requested() != 0 {
-                    throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: "下载已取消"])
+                    throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: LocalizationCenter.shared.text("下载已取消", "Download canceled")])
                 }
                 if shouldShowProgress {
                     mtp_download_progress_set_downloaded(doneBytes)
@@ -974,20 +1010,20 @@ final class MTPViewModel: ObservableObject {
                 let errorMessage = errOut.map { String(cString: $0) }
                 if let errOut { mtp_free_string(errOut) }
                 if code != 0 {
-                    throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: errorMessage ?? "下载失败：\(file.name)"])
+                    throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: errorMessage ?? "\(LocalizationCenter.shared.text("下载失败", "Download failed")): \(file.name)"])
                 }
                 doneBytes += max(UInt64(1), file.size)
                 if shouldShowProgress {
                     mtp_download_progress_set_downloaded(doneBytes)
                 }
                 if mtp_download_cancel_requested() != 0 {
-                    throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: "下载已取消"])
+                    throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: LocalizationCenter.shared.text("下载已取消", "Download canceled")])
                 }
             }
 
             func exportFolder(_ folder: RemoteEntry, to localURL: URL, doneBytes: inout UInt64, shouldShowProgress: Bool) throws {
                 if mtp_download_cancel_requested() != 0 {
-                    throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: "下载已取消"])
+                    throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: LocalizationCenter.shared.text("下载已取消", "Download canceled")])
                 }
                 let children = try listEntries(storageID: folder.storageId, parentID: folder.id)
                 try FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
@@ -999,7 +1035,7 @@ final class MTPViewModel: ObservableObject {
                         try downloadFile(child, to: childURL, doneBytes: &doneBytes, shouldShowProgress: shouldShowProgress)
                     }
                     if mtp_download_cancel_requested() != 0 {
-                        throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: "下载已取消"])
+                        throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: LocalizationCenter.shared.text("下载已取消", "Download canceled")])
                     }
                 }
             }
@@ -1020,7 +1056,7 @@ final class MTPViewModel: ObservableObject {
                     try downloadFile(entry, to: destination, doneBytes: &doneBytes, shouldShowProgress: shouldShowProgress)
                 }
                 if mtp_download_cancel_requested() != 0 {
-                    throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: "下载已取消"])
+                    throw NSError(domain: "MTP", code: -2, userInfo: [NSLocalizedDescriptionKey: LocalizationCenter.shared.text("下载已取消", "Download canceled")])
                 }
 
                 if shouldShowProgress {
@@ -1059,7 +1095,10 @@ final class MTPViewModel: ObservableObject {
             let message = error.localizedDescription
             if isBusyByOtherAppError(message) {
                 isMTPBusyBlocked = true
-                mtpBusyMessage = "检测到 MTP 被其他应用占用或 USB 权限冲突（如 libusb_claim_interface=-3）。请关闭 Android File Transfer / OpenMTP / 图像捕获等程序后重试。"
+                mtpBusyMessage = LocalizationCenter.shared.text(
+                    "检测到 MTP 被其他应用占用或 USB 权限冲突（如 libusb_claim_interface=-3）。请关闭 Android File Transfer / OpenMTP / 图像捕获等程序后重试。",
+                    "MTP is busy or blocked by a USB permission conflict (e.g. libusb_claim_interface=-3). Close Android File Transfer / OpenMTP / Image Capture and retry."
+                )
                 showConnectDeviceOnly = false
                 errorMessage = nil
             } else if isNoDeviceError(message) {
@@ -1068,7 +1107,10 @@ final class MTPViewModel: ObservableObject {
                 entries = []
                 selectedDevice = nil
                 selectedStorage = nil
-                connectOnlyMessage = "未检测到 MTP 设备，请解锁手机并将 USB 用途切换到“文件传输”。"
+                connectOnlyMessage = LocalizationCenter.shared.text(
+                    "未检测到 MTP 设备，请解锁手机并将 USB 用途切换到“文件传输”。",
+                    "No MTP device detected. Unlock your phone and switch USB mode to File Transfer."
+                )
                 errorMessage = nil
             } else {
                 errorMessage = message
@@ -1166,7 +1208,7 @@ final class MTPViewModel: ObservableObject {
         isDownloadCancelling = false
         isDownloadBlocking = blocking
         downloadProgress = 0
-        downloadProgressText = "准备下载..."
+        downloadProgressText = LocalizationCenter.shared.text("准备下载...", "Preparing download...")
         downloadBytesSent = 0
         downloadBytesTotal = totalBytes
         mtp_download_progress_begin(totalBytes)
@@ -1230,7 +1272,7 @@ final class MTPViewModel: ObservableObject {
                 }
                 if code != 0 {
                     self.previewImage = nil
-                    self.previewError = errorMessage ?? "图片预览加载失败"
+                    self.previewError = errorMessage ?? LocalizationCenter.shared.text("图片预览加载失败", "Failed to load image preview")
                     try? FileManager.default.removeItem(at: tempURL)
                     return
                 }
@@ -1241,7 +1283,7 @@ final class MTPViewModel: ObservableObject {
                     self.previewImage = image
                 } else {
                     self.previewImage = nil
-                    self.previewError = "无法解析图片内容"
+                    self.previewError = LocalizationCenter.shared.text("无法解析图片内容", "Unable to parse image data")
                     try? FileManager.default.removeItem(at: tempURL)
                 }
             }
@@ -1307,9 +1349,9 @@ final class MTPViewModel: ObservableObject {
         if let entry {
             switch entry.mode {
             case .copy:
-                clipboardPendingText = "待粘贴（复制）: \(entry.entry.name)"
+                clipboardPendingText = "\(LocalizationCenter.shared.text("待粘贴（复制）", "Pending paste (copy)")): \(entry.entry.name)"
             case .move:
-                clipboardPendingText = "待粘贴（剪切）: \(entry.entry.name)"
+                clipboardPendingText = "\(LocalizationCenter.shared.text("待粘贴（剪切）", "Pending paste (cut)")): \(entry.entry.name)"
             }
         } else {
             clipboardPendingText = nil
@@ -1375,7 +1417,7 @@ final class MTPViewModel: ObservableObject {
                                 if let errOut { mtp_free_string(errOut) }
                             }
                             if code != 0 {
-                                let message = errOut.map { String(cString: $0) } ?? "读取目录失败"
+                                let message = errOut.map { String(cString: $0) } ?? LocalizationCenter.shared.text("读取目录失败", "Failed to read directory")
                                 throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
                             }
                             guard let jsonOut else { return [] }
@@ -1414,7 +1456,7 @@ final class MTPViewModel: ObservableObject {
                                 if let errOut { mtp_free_string(errOut) }
                             }
                             if code != 0 {
-                                let message = errOut.map { String(cString: $0) } ?? "下载失败"
+                                let message = errOut.map { String(cString: $0) } ?? LocalizationCenter.shared.text("下载失败", "Download failed")
                                 throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
                             }
                             doneBytes += max(UInt64(1), file.size)
@@ -1423,7 +1465,7 @@ final class MTPViewModel: ObservableObject {
                                 mtp_download_progress_set_downloaded(doneBytes)
                                 let progressFiles = doneFiles
                                 Task { @MainActor [weak self] in
-                                    self?.downloadProgressText = "下载中 \(progressFiles)/\(max(1, totalFiles))"
+                                    self?.downloadProgressText = "\(LocalizationCenter.shared.text("下载中", "Downloading")) \(progressFiles)/\(max(1, totalFiles))"
                                 }
                             }
                         }
@@ -1520,12 +1562,12 @@ final class MTPViewModel: ObservableObject {
             call(&jsonOut, &errOut)
         }
         if code != 0 {
-            let message = errOut.map { String(cString: $0) } ?? "未知错误"
+            let message = errOut.map { String(cString: $0) } ?? LocalizationCenter.shared.text("未知错误", "Unknown error")
             throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
         }
 
         guard let jsonOut else {
-            throw NSError(domain: "MTP", code: -1, userInfo: [NSLocalizedDescriptionKey: "返回数据为空"])
+            throw NSError(domain: "MTP", code: -1, userInfo: [NSLocalizedDescriptionKey: LocalizationCenter.shared.text("返回数据为空", "Empty response data")])
         }
         return String(cString: jsonOut)
     }
@@ -1540,7 +1582,7 @@ final class MTPViewModel: ObservableObject {
             call(&errOut)
         }
         if code != 0 {
-            let message = errOut.map { String(cString: $0) } ?? "未知错误"
+            let message = errOut.map { String(cString: $0) } ?? LocalizationCenter.shared.text("未知错误", "Unknown error")
             throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
         }
     }
@@ -1557,7 +1599,7 @@ final class MTPViewModel: ObservableObject {
             call(&valueOut, &errOut)
         }
         if code != 0 {
-            let message = errOut.map { String(cString: $0) } ?? "未知错误"
+            let message = errOut.map { String(cString: $0) } ?? LocalizationCenter.shared.text("未知错误", "Unknown error")
             throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
         }
         return valueOut
