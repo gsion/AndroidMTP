@@ -11,7 +11,9 @@ struct ContentView: View {
             sidebar
         } detail: {
             Group {
-                if model.isUploading {
+                if model.isMTPBusyBlocked {
+                    mtpBusyView
+                } else if model.isUploading {
                     uploadingView
                 } else {
                     VStack(spacing: 0) {
@@ -64,6 +66,27 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    private var mtpBusyView: some View {
+        VStack(spacing: 16) {
+            Spacer()
+            Image(systemName: "externaldrive.badge.exclamationmark")
+                .font(.system(size: 38))
+                .foregroundStyle(.orange)
+            Text("MTP 正在被其他应用占用")
+                .font(.title3.weight(.semibold))
+            Text(model.mtpBusyMessage.isEmpty ? "请关闭其他 MTP 应用后，点击刷新连接。" : model.mtpBusyMessage)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 560)
+            Button("刷新连接") {
+                model.retryMTPConnection()
+            }
+            .buttonStyle(.borderedProminent)
+            Spacer()
+        }
+        .padding(24)
     }
 
     private var uploadingView: some View {
@@ -154,6 +177,7 @@ struct ContentView: View {
             Button { model.openSelectedFolder() } label: { Label("打开", systemImage: "folder") }
                 .disabled(model.selectedEntry?.isFolder != true)
             Button { model.uploadFile() } label: { Label("上传", systemImage: "square.and.arrow.up") }
+            Button { model.createFolderDefault() } label: { Label("新建文件夹", systemImage: "folder.badge.plus") }
             Button { model.downloadSelected() } label: { Label("下载", systemImage: "square.and.arrow.down") }
                 .disabled(model.selectedEntry == nil || model.selectedEntry?.isFolder == true)
             Button { model.startRenameSelected() } label: { Label("重命名", systemImage: "pencil") }
@@ -220,8 +244,9 @@ struct ContentView: View {
             model.selectEntry(model.sortedEntries.first(where: { $0.id == newID }))
         })) {
             ForEach(model.sortedEntries) { item in
+                let isEditingRow = model.renamingEntryID == item.id
                 HStack {
-                    if model.renamingEntryID == item.id {
+                    if isEditingRow {
                         HStack(spacing: 8) {
                             rowIcon(for: item)
                             TextField("", text: $model.renameDraft)
@@ -250,25 +275,38 @@ struct ContentView: View {
                 .contentShape(Rectangle())
                 .tag(item.id)
                 .contextMenu { rowMenu(for: item) }
-                .onTapGesture {
-                    model.selectEntry(item)
-                    if model.renamingEntryID != nil, model.renamingEntryID != item.id {
-                        model.cancelRename()
+                .frame(height: model.rowDensity.rowHeight)
+                .onAppear {
+                    if isEditingRow {
+                        let id = item.id
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                            renamingFieldID = id
+                        }
                     }
                 }
-                .simultaneousGesture(TapGesture(count: 2).onEnded {
-                    if model.renamingEntryID == item.id {
-                        model.submitRename()
-                    } else if item.isFolder {
-                        model.openFolder(item)
+                .modifier(RowInteractionModifier(
+                    isEditingRow: isEditingRow,
+                    onDragProvider: { model.dragProvider(for: item) },
+                    onTap: {
+                        model.selectEntry(item)
+                        if model.renamingEntryID != nil, model.renamingEntryID != item.id {
+                            model.cancelRename()
+                        }
+                    },
+                    onDoubleTap: {
+                        if item.isFolder { model.openFolder(item) }
                     }
-                })
-                .frame(height: model.rowDensity.rowHeight)
+                ))
             }
         }
         .listStyle(.inset(alternatesRowBackgrounds: true))
+        .contextMenu {
+            Button("新建文件夹") { model.createFolderDefault() }
+        }
         .onChange(of: model.renamingEntryID) { newID in
-            renamingFieldID = newID
+            if newID == nil {
+                renamingFieldID = nil
+            }
         }
     }
 
@@ -467,5 +505,23 @@ struct ContentView: View {
             model.uploadFiles(urls: urls)
         }
         return true
+    }
+}
+
+private struct RowInteractionModifier: ViewModifier {
+    let isEditingRow: Bool
+    let onDragProvider: () -> NSItemProvider
+    let onTap: () -> Void
+    let onDoubleTap: () -> Void
+
+    func body(content: Content) -> some View {
+        if isEditingRow {
+            content
+        } else {
+            content
+                .onDrag { onDragProvider() }
+                .onTapGesture { onTap() }
+                .simultaneousGesture(TapGesture(count: 2).onEnded { onDoubleTap() })
+        }
     }
 }

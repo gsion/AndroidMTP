@@ -634,6 +634,33 @@ int mtp_upload_file(int device_index, uint32_t storage_id, uint32_t parent_id, c
     return 0;
 }
 
+int mtp_create_folder(int device_index, uint32_t storage_id, uint32_t parent_id, const char *folder_name, uint32_t *new_folder_id_out, char **error_out) {
+    if (error_out) {
+        *error_out = NULL;
+    }
+    if (new_folder_id_out) {
+        *new_folder_id_out = 0;
+    }
+
+    LIBMTP_mtpdevice_t *device = NULL;
+    if (open_device_by_index(device_index, &device, error_out) != 0) {
+        return -1;
+    }
+
+    uint32_t folder_id = LIBMTP_Create_Folder(device, (char *)folder_name, parent_id, storage_id);
+    close_device(device);
+
+    if (folder_id == 0) {
+        set_error(error_out, "创建文件夹失败：%s", folder_name);
+        return -1;
+    }
+
+    if (new_folder_id_out) {
+        *new_folder_id_out = folder_id;
+    }
+    return 0;
+}
+
 int mtp_delete_object(int device_index, uint32_t object_id, char **error_out) {
     if (error_out) {
         *error_out = NULL;

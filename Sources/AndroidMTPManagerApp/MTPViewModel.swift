@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Foundation
 import MTPBridge
+import UniformTypeIdentifiers
 
 struct StorageInfo: Codable, Identifiable, Hashable {
     let id: UInt32
@@ -109,6 +110,8 @@ final class MTPViewModel: ObservableObject {
     @Published var uploadProgressText: String = ""
     @Published var uploadBytesSent: UInt64 = 0
     @Published var uploadBytesTotal: UInt64 = 0
+    @Published var isMTPBusyBlocked = false
+    @Published var mtpBusyMessage = ""
 
     private var navigationStack: [UInt32] = [0xFFFF_FFFF]
     private var previewRequestID: UInt64 = 0
@@ -121,6 +124,7 @@ final class MTPViewModel: ObservableObject {
             let raw = try callJSON { jsonOut, errOut in
                 mtp_list_devices(jsonOut, errOut)
             }
+            clearMTPBusyBlocked()
 
             let decoded = try JSONDecoder().decode([DeviceInfo].self, from: Data(raw.utf8))
             if decoded.isEmpty {
@@ -148,6 +152,11 @@ final class MTPViewModel: ObservableObject {
             self.currentParentId = self.rootObjectID
             try refreshEntries()
         }
+    }
+
+    func retryMTPConnection() {
+        clearMTPBusyBlocked()
+        refreshDevices()
     }
 
     func refreshCurrentDirectory() {
@@ -320,8 +329,7 @@ final class MTPViewModel: ObservableObject {
         }
 
         let newName = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if newName.isEmpty { return }
-        if newName == entry.name {
+        if newName.isEmpty || newName == entry.name {
             cancelRename()
             return
         }
@@ -338,10 +346,21 @@ final class MTPViewModel: ObservableObject {
     func uploadFile() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
         if panel.runModal() != .OK || panel.url == nil { return }
-        uploadFiles(urls: [panel.url!])
+        uploadFiles(urls: panel.urls)
+    }
+
+    func createFolderDefault() {
+        guard let device = selectedDevice, let storage = selectedStorage else { return }
+        let defaultName = "新建文件夹"
+        runBusy {
+            _ = try callUInt32 { idOut, errOut in
+                mtp_create_folder(Int32(device.index), storage.id, currentParentId, defaultName, idOut, errOut)
+            }
+            try refreshEntries()
+        }
     }
 
     func uploadFiles(urls: [URL]) {
@@ -354,16 +373,14 @@ final class MTPViewModel: ObservableObject {
         let storageID = storage.id
         let parentId = currentParentId
         let queue = mtpQueue
-        let files = filtered
+        let nodes = filtered
 
         var totalBytes: UInt64 = 0
-        for url in files {
-            if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-               let size = attrs[.size] as? NSNumber {
-                totalBytes += size.uint64Value
-            }
+        for url in nodes {
+            totalBytes += directoryPayloadSize(url, fileManager: FileManager.default)
         }
-        if totalBytes == 0 { totalBytes = UInt64(files.count) }
+        if totalBytes == 0 { totalBytes = UInt64(nodes.count) }
+        let totalFiles = max(1, flattenFileCount(urls: nodes, fileManager: FileManager.default))
 
         isUploading = true
         uploadProgress = 0
@@ -374,11 +391,40 @@ final class MTPViewModel: ObservableObject {
         startUploadProgressPolling()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
             var doneBytes: UInt64 = 0
 
-            for (index, localURL) in files.enumerated() {
+            var uploadedCount = 0
+
+            func uploadNode(_ localURL: URL, remoteParent: UInt32) throws {
+                let fm = FileManager.default
+                var isDir = ObjCBool(false)
+                let exists = fm.fileExists(atPath: localURL.path, isDirectory: &isDir)
+                guard exists else { return }
+
+                if isDir.boolValue {
+                    var folderID: UInt32 = 0
+                    var errOut: UnsafeMutablePointer<CChar>?
+                    let createCode: Int32 = queue.sync {
+                        localURL.lastPathComponent.withCString { name in
+                            mtp_create_folder(deviceIndex, storageID, remoteParent, name, &folderID, &errOut)
+                        }
+                    }
+                    let createError = errOut.map { String(cString: $0) }
+                    if let errOut { mtp_free_string(errOut) }
+                    if createCode != 0 {
+                        throw NSError(domain: "MTP", code: Int(createCode), userInfo: [NSLocalizedDescriptionKey: createError ?? "创建文件夹失败：\(localURL.lastPathComponent)"])
+                    }
+
+                    let children = (try? fm.contentsOfDirectory(at: localURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+                    for child in children.sorted(by: { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }) {
+                        try uploadNode(child, remoteParent: folderID)
+                    }
+                    return
+                }
+
                 var fileBytes: UInt64 = 1
-                if let attrs = try? FileManager.default.attributesOfItem(atPath: localURL.path),
+                if let attrs = try? fm.attributesOfItem(atPath: localURL.path),
                    let size = attrs[.size] as? NSNumber {
                     fileBytes = max(1, size.uint64Value)
                 }
@@ -388,30 +434,38 @@ final class MTPViewModel: ObservableObject {
                 let code: Int32 = queue.sync {
                     localURL.path.withCString { localPath in
                         localURL.lastPathComponent.withCString { remoteName in
-                            mtp_upload_file(deviceIndex, storageID, parentId, localPath, remoteName, &errOut)
+                            mtp_upload_file(deviceIndex, storageID, remoteParent, localPath, remoteName, &errOut)
                         }
                     }
                 }
-
                 let errorMessage = errOut.map { String(cString: $0) }
                 if let errOut { mtp_free_string(errOut) }
-
                 if code != 0 {
-                    mtp_upload_progress_end()
-                    Task { @MainActor [weak self] in
-                        self?.isUploading = false
-                        self?.uploadProgress = 0
-                        self?.uploadProgressText = ""
-                        self?.errorMessage = errorMessage ?? "上传失败：\(localURL.lastPathComponent)"
-                    }
-                    return
+                    throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: errorMessage ?? "上传失败：\(localURL.lastPathComponent)"])
                 }
 
                 doneBytes += fileBytes
+                uploadedCount += 1
                 mtp_upload_progress_set_uploaded(doneBytes)
+                let progressCount = uploadedCount
                 Task { @MainActor [weak self] in
-                    self?.uploadProgressText = "上传中 \(index + 1)/\(files.count)"
+                    self?.uploadProgressText = "上传中 \(progressCount)/\(totalFiles)"
                 }
+            }
+
+            do {
+                for root in nodes.sorted(by: { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }) {
+                    try uploadNode(root, remoteParent: parentId)
+                }
+            } catch {
+                mtp_upload_progress_end()
+                Task { @MainActor [weak self] in
+                    self?.isUploading = false
+                    self?.uploadProgress = 0
+                    self?.uploadProgressText = ""
+                    self?.errorMessage = error.localizedDescription
+                }
+                return
             }
 
             mtp_upload_progress_end()
@@ -422,6 +476,35 @@ final class MTPViewModel: ObservableObject {
                 self?.refreshCurrentDirectory()
             }
         }
+    }
+
+    private func directoryPayloadSize(_ url: URL, fileManager: FileManager) -> UInt64 {
+        var isDir = ObjCBool(false)
+        guard fileManager.fileExists(atPath: url.path, isDirectory: &isDir) else { return 0 }
+        if !isDir.boolValue {
+            if let attrs = try? fileManager.attributesOfItem(atPath: url.path),
+               let size = attrs[.size] as? NSNumber {
+                return max(1, size.uint64Value)
+            }
+            return 1
+        }
+        let children = (try? fileManager.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        return children.reduce(0) { $0 + directoryPayloadSize($1, fileManager: fileManager) }
+    }
+
+    private func flattenFileCount(urls: [URL], fileManager: FileManager) -> Int {
+        var count = 0
+        for url in urls {
+            var isDir = ObjCBool(false)
+            guard fileManager.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
+                let children = (try? fileManager.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+                count += flattenFileCount(urls: children, fileManager: fileManager)
+            } else {
+                count += 1
+            }
+        }
+        return count
     }
 
     func downloadSelected() {
@@ -459,8 +542,33 @@ final class MTPViewModel: ObservableObject {
         do {
             try work()
         } catch {
-            errorMessage = error.localizedDescription
+            let message = error.localizedDescription
+            if isBusyByOtherAppError(message) {
+                isMTPBusyBlocked = true
+                mtpBusyMessage = "检测到 MTP 可能被其他应用占用，请关闭 Android File Transfer / OpenMTP / 其他 MTP 工具后重试。"
+                errorMessage = nil
+            } else {
+                errorMessage = message
+            }
         }
+    }
+
+    private func clearMTPBusyBlocked() {
+        isMTPBusyBlocked = false
+        mtpBusyMessage = ""
+    }
+
+    private func isBusyByOtherAppError(_ message: String) -> Bool {
+        let patterns = [
+            "libusb_claim_interface",
+            "Unable to initialize device",
+            "Result too large",
+            "被其他应用占用",
+            "设备被占用",
+            "Resource busy",
+            "busy"
+        ]
+        return patterns.contains { message.localizedCaseInsensitiveContains($0) }
     }
 
     private func startUploadProgressPolling() {
@@ -606,6 +714,151 @@ final class MTPViewModel: ObservableObject {
         }
     }
 
+    func dragProvider(for entry: RemoteEntry) -> NSItemProvider {
+        guard let device = selectedDevice else {
+            return NSItemProvider()
+        }
+        let deviceIndex = Int32(device.index)
+        let queue = mtpQueue
+        final class ExportCoordinator: @unchecked Sendable {
+            private let lock = NSLock()
+            private var started = false
+            private var result: Result<URL, Error>?
+            private var waiters: [(Result<URL, Error>) -> Void] = []
+
+            func run(_ work: @escaping (@escaping (Result<URL, Error>) -> Void) -> Void,
+                     completion: @escaping (Result<URL, Error>) -> Void) {
+                lock.lock()
+                if let result {
+                    lock.unlock()
+                    completion(result)
+                    return
+                }
+                waiters.append(completion)
+                let shouldStart = !started
+                if shouldStart { started = true }
+                lock.unlock()
+                guard shouldStart else { return }
+
+                work { [weak self] result in
+                    guard let self else { return }
+                    self.lock.lock()
+                    self.result = result
+                    let callbacks = self.waiters
+                    self.waiters.removeAll()
+                    self.lock.unlock()
+                    callbacks.forEach { $0(result) }
+                }
+            }
+        }
+        let coordinator = ExportCoordinator()
+
+        let provider = NSItemProvider()
+        provider.suggestedName = entry.name
+        let exportItem: (@escaping (Result<URL, Error>) -> Void) -> Void = { completion in
+            coordinator.run({ finish in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        func listEntries(storageID: UInt32, parentID: UInt32) throws -> [RemoteEntry] {
+                            var jsonOut: UnsafeMutablePointer<CChar>?
+                            var errOut: UnsafeMutablePointer<CChar>?
+                            let code: Int32 = queue.sync {
+                                mtp_list_entries(deviceIndex, storageID, parentID, &jsonOut, &errOut)
+                            }
+                            defer {
+                                if let jsonOut { mtp_free_string(jsonOut) }
+                                if let errOut { mtp_free_string(errOut) }
+                            }
+                            if code != 0 {
+                                let message = errOut.map { String(cString: $0) } ?? "读取目录失败"
+                                throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
+                            }
+                            guard let jsonOut else { return [] }
+                            return try JSONDecoder().decode([RemoteEntry].self, from: Data(String(cString: jsonOut).utf8))
+                        }
+
+                        func downloadObject(objectID: UInt32, destination: URL) throws {
+                            var errOut: UnsafeMutablePointer<CChar>?
+                            let code: Int32 = queue.sync {
+                                destination.path.withCString { path in
+                                    mtp_download_file(deviceIndex, objectID, path, &errOut)
+                                }
+                            }
+                            defer {
+                                if let errOut { mtp_free_string(errOut) }
+                            }
+                            if code != 0 {
+                                let message = errOut.map { String(cString: $0) } ?? "下载失败"
+                                throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
+                            }
+                        }
+
+                        func exportFolder(folder: RemoteEntry, destination: URL) throws {
+                            let children = try listEntries(storageID: folder.storageId, parentID: folder.id)
+                            for child in children {
+                                let childURL = destination.appendingPathComponent(child.name, isDirectory: child.isFolder)
+                                if child.isFolder {
+                                    try FileManager.default.createDirectory(at: childURL, withIntermediateDirectories: true)
+                                    try exportFolder(folder: child, destination: childURL)
+                                } else {
+                                    try downloadObject(objectID: child.id, destination: childURL)
+                                }
+                            }
+                        }
+
+                        let baseDir = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("mtp-drag-\(UUID().uuidString)", isDirectory: true)
+                        try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+                        let exportURL = baseDir.appendingPathComponent(entry.name, isDirectory: entry.isFolder)
+                        if entry.isFolder {
+                            try FileManager.default.createDirectory(at: exportURL, withIntermediateDirectories: true)
+                            try exportFolder(folder: entry, destination: exportURL)
+                        } else {
+                            try downloadObject(objectID: entry.id, destination: exportURL)
+                        }
+                        finish(.success(exportURL))
+                    } catch {
+                        finish(.failure(error))
+                    }
+                }
+            }, completion: completion)
+        }
+        let register: (String) -> Void = { typeIdentifier in
+            provider.registerFileRepresentation(forTypeIdentifier: typeIdentifier, fileOptions: [], visibility: .all) { completion in
+                exportItem { result in
+                    switch result {
+                    case .success(let exportURL):
+                        completion(exportURL, false, nil)
+                    case .failure(let error):
+                        DispatchQueue.main.async {
+                            self.errorMessage = error.localizedDescription
+                        }
+                        completion(nil, false, error)
+                    }
+                }
+                return nil
+            }
+        }
+
+        provider.registerObject(ofClass: NSURL.self, visibility: .all) { completion in
+            exportItem { result in
+                switch result {
+                case .success(let exportURL):
+                    completion(exportURL as NSURL, nil)
+                case .failure(let error):
+                    DispatchQueue.main.async {
+                        self.errorMessage = error.localizedDescription
+                    }
+                    completion(nil, error)
+                }
+            }
+            return nil
+        }
+
+        register(entry.isFolder ? UTType.folder.identifier : UTType.data.identifier)
+        return provider
+    }
+
     private func callJSON(_ call: (_ jsonOut: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>,
                                     _ errOut: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> Int32) throws -> String {
         var jsonOut: UnsafeMutablePointer<CChar>?
@@ -643,5 +896,23 @@ final class MTPViewModel: ObservableObject {
             let message = errOut.map { String(cString: $0) } ?? "未知错误"
             throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
         }
+    }
+
+    private func callUInt32(_ call: (_ valueOut: UnsafeMutablePointer<UInt32>,
+                                      _ errOut: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> Int32) throws -> UInt32 {
+        var valueOut: UInt32 = 0
+        var errOut: UnsafeMutablePointer<CChar>?
+        defer {
+            if let errOut { mtp_free_string(errOut) }
+        }
+
+        let code: Int32 = mtpQueue.sync {
+            call(&valueOut, &errOut)
+        }
+        if code != 0 {
+            let message = errOut.map { String(cString: $0) } ?? "未知错误"
+            throw NSError(domain: "MTP", code: Int(code), userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        return valueOut
     }
 }
