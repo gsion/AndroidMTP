@@ -230,7 +230,7 @@ struct ContentView: View {
             Button { model.uploadFile() } label: { Label("上传", systemImage: "square.and.arrow.up") }
             Button { model.createFolderDefault() } label: { Label("新建文件夹", systemImage: "folder.badge.plus") }
             Button { model.downloadSelected() } label: { Label("下载", systemImage: "square.and.arrow.down") }
-                .disabled(model.selectedEntry == nil || model.selectedEntry?.isFolder == true)
+                .disabled(model.selectedEntry == nil)
             Button { model.startRenameSelected() } label: { Label("重命名", systemImage: "pencil") }
                 .disabled(model.selectedEntry == nil)
             Button(role: .destructive) { model.deleteSelected() } label: { Label("删除", systemImage: "trash") }
@@ -472,6 +472,14 @@ struct ContentView: View {
                     Text("可用 \(ByteCountFormatter.string(fromByteCount: Int64(storage.freeSpace), countStyle: .file)) / 总计 \(ByteCountFormatter.string(fromByteCount: Int64(storage.maxCapacity), countStyle: .file))")
                         .foregroundStyle(.secondary)
                 }
+                if let speed = model.selectedDevice?.usbSpeed, !speed.isEmpty {
+                    Text("USB: \(speed)")
+                        .foregroundStyle(.secondary)
+                }
+                if let estimated = model.selectedDevice?.usbEstimatedRateText {
+                    Text(estimated)
+                        .foregroundStyle(.secondary)
+                }
             }
             if let storage = model.selectedStorage, storage.maxCapacity > 0 {
                 let used = storage.maxCapacity >= storage.freeSpace ? (storage.maxCapacity - storage.freeSpace) : 0
@@ -546,9 +554,7 @@ struct ContentView: View {
         if item.isFolder {
             Button("打开") { model.openFolder(item) }
         }
-        if !item.isFolder {
-            Button("下载") { model.download(entry: item) }
-        }
+        Button("下载") { model.download(entry: item) }
         Button("重命名") { model.startRename(entry: item) }
         Button("删除", role: .destructive) { model.delete(entry: item) }
         Divider()

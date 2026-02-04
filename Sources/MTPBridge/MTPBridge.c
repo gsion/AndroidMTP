@@ -9,6 +9,27 @@
 #include <string.h>
 #include <sys/stat.h>
 
+typedef struct libusb_context libusb_context;
+typedef struct libusb_device libusb_device;
+
+int libusb_init(libusb_context **ctx);
+void libusb_exit(libusb_context *ctx);
+ssize_t libusb_get_device_list(libusb_context *ctx, libusb_device ***list);
+void libusb_free_device_list(libusb_device **list, int unref_devices);
+uint8_t libusb_get_bus_number(libusb_device *dev);
+uint8_t libusb_get_device_address(libusb_device *dev);
+int libusb_get_device_speed(libusb_device *dev);
+
+enum {
+    LIBUSB_SPEED_UNKNOWN = 0,
+    LIBUSB_SPEED_LOW = 1,
+    LIBUSB_SPEED_FULL = 2,
+    LIBUSB_SPEED_HIGH = 3,
+    LIBUSB_SPEED_SUPER = 4,
+    LIBUSB_SPEED_SUPER_PLUS = 5,
+    LIBUSB_SPEED_SUPER_PLUS_X2 = 6
+};
+
 static char *dup_cstr(const char *value) {
     if (!value) {
         return NULL;
@@ -65,6 +86,65 @@ static int upload_progress_callback(uint64_t const sent, uint64_t const total, v
     }
     atomic_store(&g_upload_uploaded, overall_uploaded);
     return 0;
+}
+
+static const char *usb_speed_text_for_raw_device(const LIBMTP_raw_device_t *raw_device) {
+    if (!raw_device) {
+        return "未知";
+    }
+
+    libusb_context *ctx = NULL;
+    libusb_device **devices = NULL;
+    ssize_t count = 0;
+    const char *result = "未知";
+
+    if (libusb_init(&ctx) != 0) {
+        return result;
+    }
+
+    count = libusb_get_device_list(ctx, &devices);
+    if (count < 0 || !devices) {
+        libusb_exit(ctx);
+        return result;
+    }
+
+    for (ssize_t i = 0; i < count; i++) {
+        libusb_device *dev = devices[i];
+        if (!dev) {
+            continue;
+        }
+        uint8_t bus = libusb_get_bus_number(dev);
+        uint8_t addr = libusb_get_device_address(dev);
+        if ((uint32_t)bus == raw_device->bus_location && addr == raw_device->devnum) {
+            int speed = libusb_get_device_speed(dev);
+            switch (speed) {
+                case LIBUSB_SPEED_LOW:
+                    result = "USB 1.1 (Low-Speed)";
+                    break;
+                case LIBUSB_SPEED_FULL:
+                    result = "USB 1.1 (Full-Speed)";
+                    break;
+                case LIBUSB_SPEED_HIGH:
+                    result = "USB 2.0 (High-Speed)";
+                    break;
+                case LIBUSB_SPEED_SUPER:
+                    result = "USB 3.x (SuperSpeed)";
+                    break;
+                case LIBUSB_SPEED_SUPER_PLUS:
+                case LIBUSB_SPEED_SUPER_PLUS_X2:
+                    result = "USB 3.x (SuperSpeed+)";
+                    break;
+                default:
+                    result = "未知";
+                    break;
+            }
+            break;
+        }
+    }
+
+    libusb_free_device_list(devices, 1);
+    libusb_exit(ctx);
+    return result;
 }
 
 static int download_progress_callback(uint64_t const sent, uint64_t const total, void const * const data) {
@@ -410,8 +490,12 @@ int mtp_list_devices(char **json_out, char **error_out) {
             if (model) free(model);
         }
 
+        const char *usb_speed = usb_speed_text_for_raw_device(&raw_devices[i]);
+
         if (!sb_append_fmt(&sb, "%s{\"index\":%d,\"name\":", i == 0 ? "" : ",", i) ||
             !sb_append_json_string(&sb, friendly) ||
+            !sb_append_raw(&sb, ",\"usbSpeed\":") ||
+            !sb_append_json_string(&sb, usb_speed) ||
             !sb_append_raw(&sb, ",\"storages\":[")) {
             free(friendly);
             close_device(device);
