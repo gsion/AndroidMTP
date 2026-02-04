@@ -7,7 +7,7 @@ let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().pa
 let package = Package(
     name: "AndroidMTPManager",
     platforms: [
-        .macOS(.v13)
+        .macOS(.v12)
     ],
     products: [
         .executable(name: "AndroidMTPManager", targets: ["AndroidMTPManagerApp"])

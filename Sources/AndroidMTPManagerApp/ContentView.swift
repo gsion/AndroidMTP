@@ -21,9 +21,9 @@ struct ContentView: View {
             if model.showConnectDeviceOnly {
                 connectDeviceView
             } else {
-                NavigationSplitView {
+                HSplitView {
                     sidebar
-                } detail: {
+                        .frame(minWidth: 220, idealWidth: 250, maxWidth: 320)
                     Group {
                         if model.isTerminating {
                             terminatingView
@@ -238,7 +238,6 @@ struct ContentView: View {
                     }
                 }
             }
-            .navigationSplitViewColumnWidth(min: 220, ideal: 250)
             .overlay(alignment: .bottomLeading) {
                 if let error = model.errorMessage {
                     Text(error)
