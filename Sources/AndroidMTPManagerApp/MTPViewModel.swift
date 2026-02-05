@@ -251,6 +251,29 @@ final class MTPViewModel: ObservableObject {
         }
     }
 
+    func ejectDevice(_ device: DeviceInfo) {
+        let i18n = LocalizationCenter.shared
+        runBusy {
+            try callNoResult { errOut in
+                mtp_eject_device(Int32(device.index), errOut)
+            }
+
+            mtp_reset_session()
+            devices.removeAll { $0 == device }
+
+            if selectedDevice == device {
+                entries = []
+                selectedDevice = nil
+                selectedStorage = nil
+                showConnectDeviceOnly = true
+                connectOnlyMessage = i18n.text(
+                    "设备已弹出（USB 已重置），请重新连接或点击刷新。",
+                    "Device ejected (USB reset). Reconnect the device or click Refresh."
+                )
+            }
+        }
+    }
+
     func retryMTPConnection() {
         clearMTPBusyBlocked()
         refreshDevices()

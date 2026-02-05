@@ -13,6 +13,7 @@ int mtp_copy_object(int device_index, uint32_t object_id, uint32_t dest_storage_
 int mtp_move_object(int device_index, uint32_t object_id, uint32_t dest_storage_id, uint32_t dest_parent_id, char **error_out);
 int mtp_delete_object(int device_index, uint32_t object_id, char **error_out);
 int mtp_rename_object(int device_index, uint32_t object_id, const char *new_name, char **error_out);
+int mtp_eject_device(int device_index, char **error_out);
 void mtp_reset_session(void);
 void mtp_upload_progress_begin(uint64_t total_bytes);
 void mtp_upload_progress_set_uploaded(uint64_t uploaded_bytes);

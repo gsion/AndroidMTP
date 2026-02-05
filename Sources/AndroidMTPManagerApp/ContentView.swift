@@ -238,21 +238,32 @@ struct ContentView: View {
             List {
                 Section(t("设备", "Devices")) {
                     ForEach(model.devices) { device in
-                        Button {
-                            model.selectedDevice = device
-                            model.selectedStorage = device.storages.first
-                            model.selectionChanged()
-                        } label: {
-                            HStack {
-                                Image(systemName: "iphone")
-                                Text(device.displayName)
-                                Spacer()
-                                if model.selectedDevice == device {
-                                    Image(systemName: "checkmark")
+                        HStack(spacing: 8) {
+                            Button {
+                                model.selectedDevice = device
+                                model.selectedStorage = device.storages.first
+                                model.selectionChanged()
+                            } label: {
+                                HStack {
+                                    Image(systemName: "iphone")
+                                    Text(device.displayName)
+                                    Spacer()
+                                    if model.selectedDevice == device {
+                                        Image(systemName: "checkmark")
+                                    }
                                 }
                             }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                model.ejectDevice(device)
+                            } label: {
+                                Image(systemName: "eject.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help(t("弹出设备", "Eject device"))
                         }
-                        .buttonStyle(.plain)
                     }
                 }
 

@@ -11,6 +11,7 @@
 
 typedef struct libusb_context libusb_context;
 typedef struct libusb_device libusb_device;
+typedef struct libusb_device_handle libusb_device_handle;
 
 int libusb_init(libusb_context **ctx);
 void libusb_exit(libusb_context *ctx);
@@ -19,6 +20,9 @@ void libusb_free_device_list(libusb_device **list, int unref_devices);
 uint8_t libusb_get_bus_number(libusb_device *dev);
 uint8_t libusb_get_device_address(libusb_device *dev);
 int libusb_get_device_speed(libusb_device *dev);
+int libusb_open(libusb_device *dev, libusb_device_handle **dev_handle);
+void libusb_close(libusb_device_handle *dev_handle);
+int libusb_reset_device(libusb_device_handle *dev_handle);
 
 enum {
     LIBUSB_SPEED_UNKNOWN = 0,
@@ -364,6 +368,76 @@ static void invalidate_cached_device(void) {
 
 void mtp_reset_session(void) {
     invalidate_cached_device();
+}
+
+int mtp_eject_device(int device_index, char **error_out) {
+    invalidate_cached_device();
+
+    LIBMTP_raw_device_t *raw_devices = NULL;
+    int raw_count = 0;
+    int detect_status = LIBMTP_Detect_Raw_Devices(&raw_devices, &raw_count);
+    if (detect_status != LIBMTP_ERROR_NONE || !raw_devices || raw_count <= 0) {
+        free(raw_devices);
+        set_error(error_out, "未检测到可弹出的 MTP 设备");
+        return -1;
+    }
+    if (device_index < 0 || device_index >= raw_count) {
+        free(raw_devices);
+        set_error(error_out, "设备索引越界：%d", device_index);
+        return -2;
+    }
+
+    uint32_t target_bus = raw_devices[device_index].bus_location;
+    uint8_t target_addr = raw_devices[device_index].devnum;
+    free(raw_devices);
+
+    libusb_context *ctx = NULL;
+    if (libusb_init(&ctx) != 0 || !ctx) {
+        set_error(error_out, "初始化 libusb 失败");
+        return -3;
+    }
+
+    libusb_device **devices = NULL;
+    ssize_t count = libusb_get_device_list(ctx, &devices);
+    if (count < 0 || !devices) {
+        libusb_exit(ctx);
+        set_error(error_out, "获取 USB 设备列表失败");
+        return -4;
+    }
+
+    int result = -5;
+    for (ssize_t i = 0; i < count; i++) {
+        libusb_device *dev = devices[i];
+        if (!dev) continue;
+        uint8_t bus = libusb_get_bus_number(dev);
+        uint8_t addr = libusb_get_device_address(dev);
+        if ((uint32_t)bus != target_bus || addr != target_addr) continue;
+
+        libusb_device_handle *handle = NULL;
+        if (libusb_open(dev, &handle) != 0 || !handle) {
+            set_error(error_out, "打开 USB 设备失败，无法弹出");
+            result = -6;
+            break;
+        }
+
+        int rc = libusb_reset_device(handle);
+        libusb_close(handle);
+        if (rc != 0) {
+            set_error(error_out, "重置 USB 设备失败（%d）", rc);
+            result = -7;
+        } else {
+            result = 0;
+        }
+        break;
+    }
+
+    if (result == -5) {
+        set_error(error_out, "未找到目标 USB 设备");
+    }
+
+    libusb_free_device_list(devices, 1);
+    libusb_exit(ctx);
+    return result;
 }
 
 void mtp_upload_progress_begin(uint64_t total_bytes) {
