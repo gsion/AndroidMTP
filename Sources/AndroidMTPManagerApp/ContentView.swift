@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import AVKit
+import AppKit
 
 struct ContentView: View {
     @EnvironmentObject var model: MTPViewModel
@@ -612,12 +613,19 @@ struct ContentView: View {
                     }
                 }
         } else {
-            Image(systemName: "doc.fill")
+            Image(nsImage: systemFileTypeIcon(for: item))
                 .resizable()
                 .scaledToFit()
                 .frame(width: docSize, height: docSize)
-                .foregroundStyle(.secondary)
         }
+    }
+
+    private func systemFileTypeIcon(for item: RemoteEntry) -> NSImage {
+        let ext = URL(fileURLWithPath: item.name).pathExtension.lowercased()
+        let contentType = UTType(filenameExtension: ext) ?? .data
+        let icon = NSWorkspace.shared.icon(for: contentType)
+        icon.size = NSSize(width: model.rowDensity.imageIconSize, height: model.rowDensity.imageIconSize)
+        return icon
     }
 
     private func sortHeader(_ title: String, key: FileSortKey, width: CGFloat?, alignment: Alignment) -> some View {
