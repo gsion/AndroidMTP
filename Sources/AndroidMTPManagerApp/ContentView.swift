@@ -13,9 +13,31 @@ struct ContentView: View {
     private let typeColumnWidth: CGFloat = 90
     private let dateColumnWidth: CGFloat = 190
     private let sizeColumnWidth: CGFloat = 120
+    private let contextMenuTitleWidth: CGFloat = 132
+    private let contextMenuShortcutWidth: CGFloat = 46
 
     private func t(_ zh: String, _ en: String) -> String {
         i18n.text(zh, en)
+    }
+
+    private func menuItemLabel(_ title: String, icon: String, shortcut: String? = nil) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .frame(width: 14)
+            Text(title)
+                .frame(width: contextMenuTitleWidth, alignment: .leading)
+            if let shortcut {
+                Text(shortcut)
+                    .foregroundStyle(.secondary)
+                    .frame(width: contextMenuShortcutWidth, alignment: .trailing)
+            } else {
+                Text(" ")
+                    .frame(width: contextMenuShortcutWidth, alignment: .trailing)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(minWidth: 208, alignment: .leading)
     }
 
     @ViewBuilder
@@ -37,72 +59,68 @@ struct ContentView: View {
         Group {
             if model.showConnectDeviceOnly {
                 connectDeviceView
+            } else if model.isTerminating {
+                terminatingView
+            } else if model.isMTPBusyBlocked {
+                mtpBusyView
+            } else if model.isCopying {
+                copyingView
+            } else if model.isUploading {
+                uploadingView
+            } else if model.isDownloading {
+                downloadingView
             } else {
                 HSplitView {
                     sidebar
                         .frame(minWidth: 220, idealWidth: 250, maxWidth: 320)
-                    Group {
-                        if model.isTerminating {
-                            terminatingView
-                        } else if model.isMTPBusyBlocked {
-                            mtpBusyView
-                        } else if model.isCopying {
-                            copyingView
-                        } else if model.isUploading {
-                            uploadingView
-                        } else if model.isDownloading {
-                            downloadingView
+                    VStack(spacing: 0) {
+                        toolbar
+                        Divider()
+                        breadcrumbBar
+                        Divider()
+                        if showPreviewPane {
+                            HSplitView {
+                                VStack(spacing: 0) {
+                                    listHeader
+                                    fileList
+                                }
+                                previewPane
+                                    .frame(minWidth: 260, idealWidth: 320, maxWidth: 420)
+                            }
                         } else {
                             VStack(spacing: 0) {
-                                toolbar
-                                Divider()
-                                breadcrumbBar
-                                Divider()
-                                if showPreviewPane {
-                                    HSplitView {
-                                        VStack(spacing: 0) {
-                                            listHeader
-                                            fileList
-                                        }
-                                        previewPane
-                                            .frame(minWidth: 260, idealWidth: 320, maxWidth: 420)
-                                    }
-                                } else {
-                                    VStack(spacing: 0) {
-                                        listHeader
-                                        fileList
-                                    }
+                                listHeader
+                                fileList
+                            }
+                        }
+                        Divider()
+                        transferProgressBar
+                        Divider()
+                        listStatusBar
+                    }
+                    .overlay(alignment: .topLeading) {
+                        keyboardShortcutLayer
+                    }
+                    .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTargeted, perform: handleFileDrop(providers:))
+                    .overlay {
+                        if isDropTargeted {
+                            RoundedRectangle(cornerRadius: 10)
+                                .strokeBorder(.blue, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                                .background(Color.blue.opacity(0.08))
+                                .padding(12)
+                                .overlay {
+                                    Text(t("拖拽文件到这里，上传到当前目录", "Drop files here to upload to current folder"))
+                                        .font(.headline)
+                                        .foregroundStyle(.blue)
                                 }
-                                Divider()
-                                transferProgressBar
-                                Divider()
-                                listStatusBar
-                            }
-                            .overlay(alignment: .topLeading) {
-                                keyboardShortcutLayer
-                            }
-                            .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTargeted, perform: handleFileDrop(providers:))
-                            .overlay {
-                                if isDropTargeted {
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .strokeBorder(.blue, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
-                                        .background(Color.blue.opacity(0.08))
-                                        .padding(12)
-                                        .overlay {
-                                            Text(t("拖拽文件到这里，上传到当前目录", "Drop files here to upload to current folder"))
-                                                .font(.headline)
-                                                .foregroundStyle(.blue)
-                                        }
-                                }
-                            }
-                            .overlay {
-                                if model.isBusy {
-                                    ProgressView(t("处理中...", "Processing..."))
-                                        .padding(12)
-                                        .background(.thinMaterial)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                                }
-                            }
+                        }
+                    }
+                    .overlay {
+                        if model.isBusy {
+                            ProgressView(t("处理中...", "Processing..."))
+                                .padding(12)
+                                .background(.thinMaterial)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
                     }
                 }
@@ -535,29 +553,25 @@ struct ContentView: View {
         .focused($listFocused)
         .onAppear { listFocused = true }
         .contextMenu {
-            Button(t("新建文件", "New File")) { model.createFileDefault() }
+            Button { model.createFileDefault() } label: {
+                menuItemLabel(t("新建文件", "New File"), icon: "doc.badge.plus")
+            }
             Button {
                 model.createFolderDefault()
             } label: {
-                HStack {
-                    Text(t("新建文件夹", "New Folder"))
-                    Spacer()
-                    Text("⌘N").foregroundStyle(.secondary)
-                }
+                menuItemLabel(t("新建文件夹", "New Folder"), icon: "folder.badge.plus", shortcut: "⌘N")
             }
             Divider()
             Button {
                 model.pasteClipboard()
             } label: {
-                HStack {
-                    Text(t("粘贴", "Paste"))
-                    Spacer()
-                    Text("⌘V").foregroundStyle(.secondary)
-                }
+                menuItemLabel(t("粘贴", "Paste"), icon: "doc.on.clipboard", shortcut: "⌘V")
             }
                 .disabled(!model.hasClipboardEntry)
             Divider()
-            Button(model.albumToggleTitle) { model.toggleAlbumVisibility() }
+            Button { model.toggleAlbumVisibility() } label: {
+                menuItemLabel(model.albumToggleTitle, icon: "photo.on.rectangle")
+            }
         }
         .onChange(of: model.renamingEntryID) { newID in
             if newID == nil {
@@ -617,9 +631,11 @@ struct ContentView: View {
                         .font(.caption2)
                 }
             }
+            .frame(maxWidth: width == nil ? .infinity : nil, alignment: alignment)
             .frame(width: width, alignment: alignment)
             .contentShape(Rectangle())
-            .padding(.vertical, 3)
+            .padding(.horizontal, width == nil ? 6 : 0)
+            .padding(.vertical, 4)
             .background(
                 RoundedRectangle(cornerRadius: 4)
                     .fill(hoveredSortKey == key ? Color.secondary.opacity(0.12) : Color.clear)
@@ -838,72 +854,56 @@ struct ContentView: View {
 
     @ViewBuilder
     private func rowMenu(for item: RemoteEntry) -> some View {
-        Button(t("新建文件", "New File")) { model.createFileDefault() }
-        Divider()
         if item.isFolder {
             Button {
                 model.openFolder(item)
             } label: {
-                HStack {
-                    Text(t("打开", "Open"))
-                    Spacer()
-                    Text("⌘↓").foregroundStyle(.secondary)
-                }
+                menuItemLabel(t("打开", "Open"), icon: "folder", shortcut: "⌘↓")
             }
+            Button { model.download(entry: item) } label: {
+                menuItemLabel(t("下载", "Download"), icon: "square.and.arrow.down")
+            }
+                .disabled(!model.canDownload(item))
+        } else {
+            Button { model.download(entry: item) } label: {
+                menuItemLabel(t("下载", "Download"), icon: "square.and.arrow.down")
+            }
+                .disabled(!model.canDownload(item))
         }
+        Divider()
         Button {
             model.copy(entry: item)
         } label: {
-            HStack {
-                Text(t("复制", "Copy"))
-                Spacer()
-                Text("⌘C").foregroundStyle(.secondary)
-            }
+            menuItemLabel(t("复制", "Copy"), icon: "doc.on.doc", shortcut: "⌘C")
         }
         Button {
             model.move(entry: item)
         } label: {
-            HStack {
-                Text(t("剪切", "Cut"))
-                Spacer()
-                Text("⌘X").foregroundStyle(.secondary)
-            }
+            menuItemLabel(t("剪切", "Cut"), icon: "scissors", shortcut: "⌘X")
         }
         Button {
             model.pasteClipboard()
         } label: {
-            HStack {
-                Text(t("粘贴", "Paste"))
-                Spacer()
-                Text("⌘V").foregroundStyle(.secondary)
-            }
+            menuItemLabel(t("粘贴", "Paste"), icon: "doc.on.clipboard", shortcut: "⌘V")
         }
             .disabled(!model.hasClipboardEntry)
         Divider()
-        Button(t("下载", "Download")) { model.download(entry: item) }
-            .disabled(!model.canDownload(item))
         Button {
             model.startRename(entry: item)
         } label: {
-            HStack {
-                Text(t("重命名", "Rename"))
-                Spacer()
-                Text("↩").foregroundStyle(.secondary)
-            }
+            menuItemLabel(t("重命名", "Rename"), icon: "pencil", shortcut: "↩")
         }
         Button(role: .destructive) {
             model.delete(entry: item)
         } label: {
-            HStack {
-                Text(t("删除", "Delete"))
-                Spacer()
-                Text("⌘⌫").foregroundStyle(.secondary)
-            }
+            menuItemLabel(t("删除", "Delete"), icon: "trash", shortcut: "⌘⌫")
         }
         Divider()
         Text(item.isFolder ? "\(t("大小", "Size")): \(t("文件夹", "Folder"))" : "\(t("大小", "Size")): \(ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))")
         Divider()
-        Button(model.albumToggleTitle) { model.toggleAlbumVisibility() }
+        Button { model.toggleAlbumVisibility() } label: {
+            menuItemLabel(model.albumToggleTitle, icon: "photo.on.rectangle")
+        }
     }
 
     private func handleFileDrop(providers: [NSItemProvider]) -> Bool {
